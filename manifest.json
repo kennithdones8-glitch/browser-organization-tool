@@ -1,0 +1,57 @@
+{
+  "manifest_version": 3,
+  "name": "Homebase",
+  "version": "0.8.0",
+  "description": "A dashboard new tab with tab sessions, tab snoozing, read-later, focus mode and time tracking.",
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "storage",
+    "bookmarks",
+    "alarms",
+    "contextMenus",
+    "declarativeNetRequest",
+    "idle",
+    "search",
+    "favicon",
+    "notifications"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "chrome_url_overrides": {
+    "newtab": "newtab/newtab.html"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "Homebase",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Alt+Shift+H" },
+      "description": "Open the Homebase popup"
+    },
+    "save-page": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Save the current page to Read later"
+    }
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["blocked/blocked.html"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

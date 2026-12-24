@@ -1,0 +1,820 @@
+// The new-tab dashboard. Each panel has a render function that reads from
+// storage and redraws itself. When storage changes (from this page, the popup,
+// or another tab), the matching panel redraws automatically.
+import { get, set, update, uid, hostOf, todayKey, normalizeSite, el, timeAgo, fmtDuration } from '../lib/store.js';
+import { findDuplicates, closeDuplicates, saveWindowSession, restoreSession, groupBySite } from '../lib/tabs.js';
+import { startFocus, stopFocus, setBlockedSites } from '../lib/focus.js';
+import { icon, hydrateIcons, siteIcon } from '../lib/ui.js';
+import { mountScene } from '../lib/scene.js';
+import { MODES, rgba } from '../lib/sky-time.js';
+import { fmtWake, removeSnoozed } from '../lib/snooze.js';
+import { goalStatus } from '../lib/goals.js';
+import { refreshWeather, sceneWeather, loadSceneWeather, searchPlaces, fmtTemp, defaultUnits, WEATHER_ICON } from '../lib/weather.js';
+
+const $ = (s) => document.querySelector(s);
+
+// Panels pick up a tint that matches the sky (bluer by day, deeper at night).
+function applySkyTheme(state) {
+  document.documentElement.style.setProperty('--glass', rgba(state.palette.glass));
+  document.documentElement.dataset.phase = state.phase;
+  renderSceneButton(state);
+}
+
+hydrateIcons();
+
+function debounce(fn, ms) {
+  let t;
+  return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+}
+
+const iconBtn = (name, title, onclick) =>
+  el('button', { class: 'quiet round', title, 'aria-label': title, onclick }, icon(name, 16));
+
+const empty = (headline, text) => el('p', { class: 'empty' }, el('em', {}, headline), text);
+
+function flash(button, text, ms = 1800) {
+  const label = button.querySelector('span') || button;
+  const original = label.textContent;
+  label.textContent = text;
+  setTimeout(() => (label.textContent = original), ms);
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+// ---------- Clock, date, greeting ----------
+
+function renderClock() {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).formatToParts(now);
+  $('#clock-time').textContent = parts.filter((p) => p.type !== 'dayPeriod').map((p) => p.value).join('').trim();
+  $('#clock-period').textContent = parts.find((p) => p.type === 'dayPeriod')?.value ?? '';
+  $('#date').textContent = now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  const h = now.getHours();
+  $('#greeting').textContent =
+    h < 5 ? 'Still up? The stars are out.' :
+    h < 12 ? 'Good morning.' :
+    h < 17 ? 'Good afternoon.' :
+    h < 21 ? 'Good evening.' : 'A quiet night.';
+}
+
+// ---------- Scene picker: follow the time of day, or pin a favorite ----------
+
+const PHASE_ICON = { night: 'moon', dusk: 'horizon', dawn: 'horizon', sunrise: 'horizon', sunset: 'horizon', day: 'sun' };
+const MODE_ICON = { auto: 'auto', dawn: 'horizon', day: 'sun', sunset: 'horizon', night: 'moon' };
+const PHASE_NAME = { night: 'Night', dusk: 'Dusk', dawn: 'Dawn', sunrise: 'Sunrise', sunset: 'Golden hour', day: 'Daytime' };
+
+function renderSceneButton(state) {
+  const btn = $('#scene-btn');
+  btn.replaceChildren(icon(PHASE_ICON[state.phase] || 'sun', 18));
+  btn.title = `Scene: ${PHASE_NAME[state.phase] || ''}`;
+}
+
+async function renderSceneMenu() {
+  const mode = await get('sceneMode');
+  const menu = $('#scene-menu');
+  const option = (key) => el('button', {
+    role: 'menuitemradio', 'aria-checked': String(mode === key),
+    onclick: () => { set('sceneMode', key); closeSceneMenu(); },
+  }, icon(MODE_ICON[key], 17), MODES[key], mode === key && el('span', { class: 'tick' }, icon('check', 15)));
+  const now = scene.state;
+  menu.replaceChildren(
+    el('div', { class: 'menu-title' }, 'Scene'),
+    el('div', { class: 'menu-sub' }, `Right now: ${PHASE_NAME[now.phase]}${now.weather ? `, ${now.weather.label.toLowerCase()}` : ''}`),
+    option('auto'),
+    el('hr'),
+    ...['dawn', 'day', 'sunset', 'night'].map(option),
+    el('hr'),
+    await weatherSection(),
+    el('hr'),
+    await startupOption(),
+    versionLine());
+}
+
+// Open the dashboard every time Chrome starts (on by default).
+async function startupOption() {
+  const on = await get('openOnStartup');
+  return el('button', {
+    role: 'menuitemcheckbox', 'aria-checked': String(on),
+    onclick: async () => { await set('openOnStartup', !on); renderSceneMenu(); },
+  }, icon('mountain', 17), 'Open when Chrome starts', on && el('span', { class: 'tick' }, icon('check', 15)));
+}
+const versionLine = () => el('div', { class: 'menu-version' }, `Homebase ${chrome.runtime.getManifest().version}`);
+
+// This page is showing, so Chrome's launch doesn't need to open another one.
+chrome.storage.session.set({ dashboardShown: true }).catch(() => {});
+
+// ---------- Weather: real rain, snow, fog and clouds in the scene ----------
+
+const wxOverride = new URLSearchParams(location.search).get('weather') || undefined; // e.g. ?weather=snow
+let wxError = null;
+let wxEditing = false;
+
+const wxIcon = (wx) => {
+  const night = ['night', 'dusk'].includes(scene.state.phase);
+  return wx.kind === 'clear' && night ? 'moon' : WEATHER_ICON[wx.kind];
+};
+
+async function weatherSection() {
+  const [settings, weather] = await Promise.all([get('weatherSettings'), get('weather')]);
+  const units = settings.units || defaultUnits();
+  const box = el('div', { class: 'wx' }, el('div', { class: 'menu-section' }, 'Weather'));
+
+  if (!settings.place || wxEditing) {
+    const list = el('div', { class: 'place-list' });
+    const search = debounce(async (q) => {
+      if (q.trim().length < 2) return list.replaceChildren();
+      try {
+        const places = await searchPlaces(q.trim());
+        list.replaceChildren(...(places.length ? places.map((p) => el('button', {
+          onclick: async () => {
+            wxEditing = false;
+            await set('weatherSettings', { ...settings, enabled: true, place: p });
+            renderSceneMenu();
+            updateWeather(true);
+          },
+        }, p.name, el('small', {}, p.region))) : [el('div', { class: 'wx-text' }, 'No places found. Try a nearby city.')]));
+      } catch {
+        list.replaceChildren(el('div', { class: 'wx-text wx-error' }, 'Couldn’t search right now. Check your connection.'));
+      }
+    }, 250);
+    box.append(
+      el('div', { class: 'wx-text' }, 'Show the weather where you are: clouds, rain, snow and fog in the scene, and your exact sunrise and sunset. Only your city is sent to Open-Meteo, a free weather service.'),
+      el('input', { placeholder: 'Your city, e.g. Portland', 'aria-label': 'Your city', oninput: (e) => search(e.target.value), autofocus: true }),
+      list);
+    if (settings.place) box.append(el('button', { onclick: () => { wxEditing = false; renderSceneMenu(); } }, icon('x', 16), 'Keep ' + settings.place.name));
+    return box;
+  }
+
+  const wx = sceneWeather(settings, weather);
+  if (settings.enabled) {
+    box.append(wx
+      ? el('div', { class: 'wx-now' }, icon(wxIcon(wx), 30), el('b', {}, fmtTemp(weather.tempC, units)),
+          el('span', {}, el('strong', {}, wx.label), `${settings.place.name} · updated ${timeAgo(weather.fetched)}`))
+      : el('div', { class: `wx-text${wxError ? ' wx-error' : ''}` }, wxError
+          ? `Couldn’t get the weather for ${settings.place.name} (${wxError}). Homebase will keep trying.`
+          : `Getting the weather for ${settings.place.name}…`));
+  } else {
+    box.append(el('div', { class: 'wx-text' }, `Weather is off. The scene shows clear skies.`));
+  }
+  const unitBtn = (u) => el('button', { 'aria-pressed': String(units === u), onclick: async () => { await set('weatherSettings', { ...settings, units: u }); renderSceneMenu(); } }, `°${u}`);
+  box.append(el('div', { class: 'wx-row' },
+    el('div', { class: 'seg' }, unitBtn('F'), unitBtn('C')),
+    el('button', { onclick: () => { wxEditing = true; renderSceneMenu(); } }, 'Change city'),
+    el('button', { title: settings.enabled ? 'Turn weather off' : 'Turn weather on', onclick: () => set('weatherSettings', { ...settings, enabled: !settings.enabled }) }, settings.enabled ? 'Turn off' : 'Turn on')));
+  return box;
+}
+
+async function renderWeather() {
+  const [settings, weather] = await Promise.all([get('weatherSettings'), get('weather')]);
+  const wx = sceneWeather(settings, weather, wxOverride);
+  scene.setWeather(wx);
+  const chip = $('#weather-chip');
+  chip.hidden = !wx;
+  if (wx) {
+    const temp = wxOverride ? '' : fmtTemp(weather.tempC, settings.units || defaultUnits());
+    chip.replaceChildren(icon(wxIcon(wx), 18), temp && el('b', {}, temp), el('span', {}, wx.label));
+    chip.title = wxOverride ? 'Weather preview' : `${settings.place.name} · updated ${timeAgo(weather.fetched)}`;
+  }
+  const menu = $('#scene-menu');
+  if (!menu.hidden && !menu.querySelector('input:focus')) renderSceneMenu();
+}
+
+async function updateWeather(force = false) {
+  try {
+    await refreshWeather(force);
+    wxError = null;
+  } catch (e) {
+    wxError = e.message;
+    const menu = $('#scene-menu');
+    if (!menu.hidden && !menu.querySelector('input:focus')) renderSceneMenu();
+  }
+}
+
+$('#weather-chip').addEventListener('click', () => $('#scene-btn').click());
+
+function closeSceneMenu() {
+  $('#scene-menu').hidden = true;
+  $('#scene-btn').setAttribute('aria-expanded', 'false');
+}
+$('#scene-btn').addEventListener('click', async () => {
+  const menu = $('#scene-menu');
+  if (!menu.hidden) return closeSceneMenu();
+  await renderSceneMenu();
+  menu.hidden = false;
+  $('#scene-btn').setAttribute('aria-expanded', 'true');
+});
+document.addEventListener('mousedown', (e) => {
+  if (!$('#scene-menu').hidden && !e.target.closest('.scene-picker')) closeSceneMenu();
+});
+
+async function renderSceneMode() {
+  if (!preview) scene.setMode(await get('sceneMode'));
+}
+
+// Preview any time of day by opening this page with ?time=HH:MM (e.g. ?time=6:45).
+function previewClock() {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(new URLSearchParams(location.search).get('time') || '');
+  if (!m) return undefined;
+  return () => { const d = new Date(); d.setHours(Number(m[1]), Number(m[2]), 0, 0); return d; };
+}
+const preview = previewClock();
+const scene = mountScene($('#scene'), {
+  mode: preview ? 'auto' : await get('sceneMode'),
+  weather: await loadSceneWeather(new URLSearchParams(location.search).get('weather') || undefined),
+  onState: applySkyTheme,
+  now: preview,
+});
+
+// ---------- Zen mode: hide panels to enjoy the view ----------
+
+async function renderZen() {
+  const zen = await get('zen');
+  document.body.classList.toggle('zen', zen);
+  $('#zen-btn').title = zen ? 'Show panels (Z)' : 'Hide panels to enjoy the view (Z)';
+}
+const toggleZen = async () => set('zen', !(await get('zen')));
+$('#zen-btn').addEventListener('click', toggleZen);
+
+// ---------- Quick links dock ----------
+
+let editing = false;
+let dragId = null;
+
+async function renderDock() {
+  const links = await get('quickLinks');
+  const dock = $('#dock');
+  dock.classList.toggle('editing', editing);
+
+  const items = links.map((l) => {
+    const item = el('a', {
+      class: 'dock-item', href: l.url, title: l.url, draggable: editing ? 'true' : 'false',
+      onclick: (e) => { if (editing) e.preventDefault(); },
+    },
+      el('span', { class: 'dock-tile glass' }, siteIcon(l.url, 30)),
+      el('span', { class: 'dock-label' }, l.title || hostOf(l.url)),
+      editing && el('button', {
+        class: 'remove', title: `Remove ${l.title}`, 'aria-label': `Remove ${l.title}`,
+        onclick: (e) => { e.preventDefault(); update('quickLinks', (ls) => ls.filter((x) => x.id !== l.id)); },
+      }, icon('x', 12)));
+
+    if (editing) {
+      item.addEventListener('dragstart', (e) => { dragId = l.id; item.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
+      item.addEventListener('dragend', () => { dragId = null; renderDock(); });
+      item.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dock.querySelectorAll('.drop-before').forEach((n) => n.classList.remove('drop-before'));
+        if (dragId !== l.id) item.classList.add('drop-before');
+      });
+      item.addEventListener('drop', (e) => {
+        e.preventDefault();
+        if (!dragId || dragId === l.id) return;
+        update('quickLinks', (ls) => {
+          const moving = ls.find((x) => x.id === dragId);
+          const rest = ls.filter((x) => x.id !== dragId);
+          rest.splice(rest.findIndex((x) => x.id === l.id), 0, moving);
+          return rest;
+        });
+      });
+    }
+    return item;
+  });
+
+  const addTile = el('button', { class: 'dock-item ghost-tile', type: 'button', onclick: openLinkForm },
+    el('span', { class: 'dock-tile glass' }, icon('plus', 22)),
+    el('span', { class: 'dock-label' }, 'Add'));
+
+  const editTile = el('button', {
+    class: 'dock-item ghost-tile', type: 'button',
+    onclick: () => { editing = !editing; renderDock(); },
+  },
+    el('span', { class: 'dock-tile glass' }, icon(editing ? 'check' : 'pencil', 20)),
+    el('span', { class: 'dock-label' }, editing ? 'Done' : 'Edit'));
+
+  dock.replaceChildren(...items, addTile, links.length ? editTile : null);
+}
+
+function openLinkForm() {
+  const form = $('#link-form');
+  const dock = $('#dock');
+  form.style.top = `${dock.offsetTop + dock.offsetHeight + 12}px`;
+  form.hidden = false;
+  form.url.focus();
+}
+function closeLinkForm() {
+  $('#link-form').hidden = true;
+  $('#link-form').reset();
+}
+$('#link-cancel').addEventListener('click', closeLinkForm);
+$('#link-form').addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLinkForm(); });
+
+$('#link-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  let url = f.url.value.trim();
+  if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+  let host;
+  try { host = new URL(url).hostname; } catch { f.url.select(); return; }
+  if (!host.includes('.')) { f.url.select(); return; }
+  const fallback = host.replace(/^www\./, '').split('.')[0];
+  const title = f.title.value.trim() || fallback.charAt(0).toUpperCase() + fallback.slice(1);
+  await update('quickLinks', (ls) => [...ls, { id: uid(), title, url }]);
+  closeLinkForm();
+});
+
+// ---------- To-do ----------
+
+async function renderTodos() {
+  const todos = await get('todos');
+  const save = (fn) => update('todos', fn);
+  $('#todos').replaceChildren(...todos.map((t) =>
+    el('li', { class: 'todo' + (t.done ? ' done' : '') },
+      el('button', {
+        class: 'check', title: t.done ? 'Mark as not done' : 'Mark as done', 'aria-pressed': String(t.done),
+        onclick: () => save((ts) => { ts.find((x) => x.id === t.id).done = !t.done; }),
+      }, icon('check', 13)),
+      el('span', { class: 'grow title' }, t.text),
+      el('span', { class: 'row-actions' },
+        iconBtn('trash', 'Delete task', () => save((ts) => ts.filter((x) => x.id !== t.id)))))));
+  const open = todos.filter((t) => !t.done).length;
+  $('#todo-count').textContent = todos.length ? (open ? `${open} to go` : 'All done') : '';
+  $('#todo-clear').hidden = !todos.some((t) => t.done);
+  if (!todos.length) $('#todos').append(empty('A clear list.', 'Add the few things that matter today.'));
+}
+
+$('#todo-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const text = e.target.text.value.trim();
+  if (!text) return;
+  await update('todos', (ts) => [...ts, { id: uid(), text, done: false }]);
+  e.target.reset();
+});
+$('#todo-clear').addEventListener('click', () => update('todos', (ts) => ts.filter((t) => !t.done)));
+
+// ---------- Notes ----------
+
+const notesEl = $('#notes');
+const saveNotes = debounce(async () => {
+  await set('notes', notesEl.value);
+  $('#notes-status').textContent = 'Saved';
+  setTimeout(() => ($('#notes-status').textContent = ''), 1400);
+}, 400);
+notesEl.addEventListener('input', () => { $('#notes-status').textContent = 'Saving…'; saveNotes(); });
+
+async function renderNotes() {
+  if (document.activeElement !== notesEl) notesEl.value = await get('notes');
+}
+
+// ---------- Tabs and sessions ----------
+
+async function renderTabStats() {
+  const [tabs, windows, dups] = await Promise.all([chrome.tabs.query({}), chrome.windows.getAll(), findDuplicates()]);
+  $('#tab-count').textContent = `${plural(tabs.length, 'tab')} · ${plural(windows.length, 'window')}`;
+  const btn = $('#dup-btn');
+  btn.disabled = !dups.length;
+  btn.querySelector('span').textContent = dups.length ? `Close ${plural(dups.length, 'duplicate')}` : 'No duplicates';
+}
+
+$('#dup-btn').addEventListener('click', closeDuplicates);
+$('#group-btn').addEventListener('click', async (e) => {
+  const n = await groupBySite();
+  flash(e.currentTarget, n ? `Made ${plural(n, 'group')}` : 'Nothing to group');
+});
+
+$('#session-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const s = await saveWindowSession(e.target.name.value);
+  const btn = e.target.querySelector('button');
+  btn.lastChild.textContent = s ? `Saved ${s.tabs.length}` : 'No pages';
+  setTimeout(() => (btn.lastChild.textContent = 'Save'), 1800);
+  e.target.reset();
+});
+
+async function renderSessions() {
+  const sessions = await get('sessions');
+  const box = $('#sessions');
+  box.replaceChildren(...sessions.map((s) =>
+    el('li', { class: 'session' },
+      el('details', {},
+        el('summary', {},
+          el('span', { class: 'title' }, el('span', { class: 'chev' }, '›'), s.name),
+          el('span', { class: 'sub' }, `${plural(s.tabs.length, 'tab')} · saved ${timeAgo(s.created)}`)),
+        el('ul', { class: 'session-tabs' }, s.tabs.map((t) =>
+          el('li', {}, siteIcon(t.url, 14), el('a', { href: t.url, title: t.url }, t.title || t.url))))),
+      el('span', { class: 'stack' }, s.tabs.slice(0, 3).map((t) => siteIcon(t.url, 20))),
+      el('span', { class: 'row-actions' },
+        iconBtn('open', 'Open all in a new window', () => restoreSession(s)),
+        iconBtn('trash', 'Delete session', () => {
+          if (confirm(`Delete the session “${s.name}”?`)) update('sessions', (l) => l.filter((x) => x.id !== s.id));
+        })))));
+  if (!sessions.length) box.append(empty('Nothing saved yet.', 'Save a window of tabs, close it, and bring it all back later.'));
+}
+
+// ---------- Read later ----------
+
+async function renderReadLater() {
+  const items = await get('readLater');
+  const box = $('#readlater');
+  box.replaceChildren(...items.map((i) =>
+    el('li', {},
+      el('span', { class: 'icon-tile' }, siteIcon(i.url, 18)),
+      el('div', { class: 'grow' },
+        el('a', { class: 'title', href: i.url, title: i.url }, i.title),
+        i.note && el('div', { class: 'note-line' }, i.note),
+        el('div', { class: 'sub' }, `${hostOf(i.url)} · ${timeAgo(i.added)}`)),
+      el('span', { class: 'row-actions' },
+        iconBtn('check', 'Done, remove from the list', () => update('readLater', (l) => l.filter((x) => x.id !== i.id)))))));
+  $('#rl-count').textContent = items.length ? plural(items.length, 'page') : '';
+  if (!items.length) box.append(empty('Your reading list is empty.', 'Save pages from the toolbar button, the right-click menu, or Alt+Shift+S.'));
+}
+
+// ---------- Snoozed tabs ----------
+
+async function wakeNow(item) {
+  await removeSnoozed(item.id);
+  chrome.tabs.create({ url: item.url });
+}
+
+async function renderSnoozed() {
+  const items = await get('snoozed');
+  const box = $('#snoozed');
+  box.replaceChildren(...items.map((i) =>
+    el('li', {},
+      el('span', { class: 'icon-tile' }, siteIcon(i.url, 18)),
+      el('div', { class: 'grow' },
+        el('a', { class: 'title', href: i.url, title: i.url, onclick: (e) => { e.preventDefault(); wakeNow(i); } }, i.title),
+        el('div', { class: 'sub' }, el('span', { class: 'wake' }, fmtWake(i.wakeAt)), ` · ${hostOf(i.url)}`)),
+      el('span', { class: 'row-actions' },
+        iconBtn('open', 'Open it now', () => wakeNow(i)),
+        iconBtn('x', 'Cancel: forget this tab', () => removeSnoozed(i.id))))));
+  $('#snooze-count').textContent = items.length ? plural(items.length, 'tab') : '';
+  if (!items.length) box.append(empty('Nothing snoozed.', 'Done with a tab for now? Click the Homebase button and pick Snooze, or right-click the page. It closes and comes back when you choose.'));
+}
+
+// ---------- Focus ----------
+
+let focusTimer;
+const R = 58;
+const CIRC = 2 * Math.PI * R;
+
+function mmss(ms) {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function ringSvg() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('width', '132');
+  svg.setAttribute('height', '132');
+  svg.setAttribute('viewBox', '0 0 132 132');
+  svg.innerHTML = `
+    <defs><linearGradient id="sunsetStroke" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffcf86"/><stop offset="0.5" stop-color="#ff9a6b"/><stop offset="1" stop-color="#e9607a"/>
+    </linearGradient></defs>
+    <circle class="track" cx="66" cy="66" r="${R}" fill="none" stroke-width="7"/>
+    <circle class="bar" cx="66" cy="66" r="${R}" fill="none" stroke-width="7" stroke-linecap="round"
+      stroke-dasharray="${CIRC}" stroke-dashoffset="0"/>`;
+  return svg;
+}
+
+async function renderFocus() {
+  const focus = await get('focus');
+  const body = $('#focus-body');
+  const pill = $('#focus-pill');
+  clearInterval(focusTimer);
+
+  if (focus.active && focus.endsAt > Date.now()) {
+    const total = Math.max(1, focus.endsAt - (focus.startedAt || focus.endsAt - 25 * 60000));
+    const svg = ringSvg();
+    const bar = svg.querySelector('.bar');
+    const time = el('div', { class: 'time' });
+    const tick = () => {
+      const left = focus.endsAt - Date.now();
+      time.textContent = mmss(left);
+      bar.setAttribute('stroke-dashoffset', String(CIRC * (1 - Math.max(0, left) / total)));
+      pill.textContent = `Focusing · ${mmss(left)}`;
+      if (left <= 0) { clearInterval(focusTimer); setTimeout(renderFocus, 1200); }
+    };
+    tick();
+    focusTimer = setInterval(tick, 1000);
+    const ends = new Date(focus.endsAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    body.replaceChildren(el('div', { class: 'focus-active' },
+      el('div', { class: 'ring' }, svg, time),
+      el('div', { class: 'info' },
+        el('em', {}, 'Deep work.'),
+        el('p', {}, `Distractions are blocked until ${ends}.`),
+        el('button', { class: 'small', onclick: () => confirm('End this focus session early?') && stopFocus() }, 'End early'))));
+    pill.hidden = false;
+  } else {
+    const custom = el('input', { type: 'number', min: '1', max: '480', placeholder: '—', 'aria-label': 'Custom minutes' });
+    const startCustom = () => { const m = Number(custom.value); if (m > 0) startFocus(m); else custom.focus(); };
+    custom.addEventListener('keydown', (e) => { if (e.key === 'Enter') startCustom(); });
+    body.replaceChildren(el('div', { class: 'focus-idle' },
+      el('p', {}, el('em', {}, 'Give one thing your full attention.'), 'Pick a length. The sites below stay blocked until the timer ends.'),
+      el('div', { class: 'durations' },
+        ...[25, 50, 90].map((m, i) => el('button', { class: i === 0 ? 'primary' : '', onclick: () => startFocus(m) },
+          el('b', {}, String(m)), el('span', {}, 'MIN'))),
+        el('div', { class: 'custom-dur' }, custom, el('button', { title: 'Start custom timer', onclick: startCustom }, icon('play', 14))))));
+    pill.hidden = true;
+  }
+}
+$('#focus-pill').addEventListener('click', () => $('#focus-card').scrollIntoView({ behavior: 'smooth', block: 'center' }));
+
+async function renderSites() {
+  const sites = await get('blockedSites');
+  $('#sites-count').textContent = plural(sites.length, 'site');
+  $('#sites').replaceChildren(...sites.map((s) =>
+    el('span', { class: 'chip' }, siteIcon('https://' + s, 14), s,
+      el('button', { title: `Unblock ${s}`, 'aria-label': `Unblock ${s}`, onclick: () => setBlockedSites(sites.filter((x) => x !== s)) }, icon('x', 12)))));
+}
+
+$('#site-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const site = normalizeSite(e.target.site.value);
+  if (!site || !site.includes('.')) return e.target.site.select();
+  const sites = await get('blockedSites');
+  if (!sites.includes(site)) await setBlockedSites([...sites, site]);
+  e.target.reset();
+});
+
+// ---------- Time: today, or the last 7 days ----------
+
+const dayKey = (offset) => { const d = new Date(); d.setDate(d.getDate() - offset); return d.toLocaleDateString('en-CA'); };
+const sumDay = (day = {}) => Object.values(day).reduce((a, b) => a + b, 0);
+
+// Add up each site's time across several days: [[domain, ms], ...] biggest first.
+function sitesOver(stats, keys) {
+  const totals = {};
+  for (const k of keys) for (const [domain, ms] of Object.entries(stats[k] || {})) totals[domain] = (totals[domain] || 0) + ms;
+  return Object.entries(totals).sort((a, b) => b[1] - a[1]);
+}
+
+document.querySelectorAll('.time-seg button').forEach((b) => b.addEventListener('click', () => set('timeView', b.dataset.view)));
+
+async function renderTime() {
+  const [stats, view] = await Promise.all([get('timeStats'), get('timeView')]);
+  document.querySelectorAll('.time-seg button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.view === view)));
+  $('#time-week').hidden = view !== 'week';
+  $('#goals').hidden = view === 'week';
+  if (view !== 'week') await renderGoals(stats);
+
+  if (view === 'week') {
+    const week = [6, 5, 4, 3, 2, 1, 0].map(dayKey);
+    const before = [13, 12, 11, 10, 9, 8, 7].map(dayKey);
+    const totals = week.map((k) => sumDay(stats[k]));
+    const total = totals.reduce((a, b) => a + b, 0);
+    const lastWeek = before.reduce((a, k) => a + sumDay(stats[k]), 0);
+    const comparable = before.filter((k) => sumDay(stats[k]) > 0).length >= 3;
+    const activeDays = totals.filter(Boolean).length || 1;
+    let change = '';
+    if (comparable && lastWeek > 0) {
+      const pct = Math.round(((total - lastWeek) / lastWeek) * 100);
+      change = Math.abs(pct) < 3 ? 'about the same as last week' : `${Math.abs(pct)}% ${pct > 0 ? 'more' : 'less'} than last week`;
+    }
+    $('#time-total').replaceChildren(total ? el('div', {},
+      el('span', { class: 'time-total big' }, fmtDuration(total)),
+      el('span', { class: 'time-sub' }, [`about ${fmtDuration(total / activeDays)} a day`, change].filter(Boolean).join(' · '))) : '');
+
+    // One bar per day; hover or focus a day for its total and top site.
+    const max = Math.max(...totals, 1);
+    $('#time-week').replaceChildren(el('div', { class: 'week-chart', role: 'list', 'aria-label': 'Time per day, last 7 days' },
+      ...week.map((k, i) => {
+        const date = new Date(`${k}T12:00`);
+        const name = i === 6 ? 'Today' : date.toLocaleDateString(undefined, { weekday: 'short' });
+        const top = sitesOver(stats, [k])[0];
+        const tip = `${date.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}: ${totals[i] ? fmtDuration(totals[i]) : 'no time tracked'}${top ? `, mostly ${top[0]}` : ''}`;
+        return el('div', { class: `day${i === 6 ? ' today' : ''}`, role: 'listitem', tabindex: 0, 'aria-label': tip },
+          el('div', { class: 'col' }, el('div', { class: 'bar', style: `height:${totals[i] ? Math.max(4, (totals[i] / max) * 100) : 0}%` })),
+          el('span', { class: 'lbl' }, name),
+          el('span', { class: 'tip', role: 'tooltip' }, tip));
+      })));
+    if (!total) { $('#time').replaceChildren(empty('No time tracked this week yet.', 'Each day’s browsing adds up here.')); return; }
+    drawSiteBars(sitesOver(stats, week).slice(0, 5));
+    return;
+  }
+
+  const today = Object.entries(stats[todayKey()] || {}).sort((a, b) => b[1] - a[1]);
+  const total = today.reduce((sum, [, ms]) => sum + ms, 0);
+  $('#time-total').replaceChildren(total ? el('div', {}, el('span', { class: 'time-total big' }, fmtDuration(total)), el('span', { class: 'time-sub' }, 'on the web today')) : '');
+  drawSiteBars(today.slice(0, 7), true);
+  if (!today.length) $('#time').append(empty('Nothing yet today.', 'Time on each site appears here as you browse. It pauses when you step away.'));
+}
+
+// ---------- Daily limits ----------
+
+let goalEditing = null; // the limit being added or changed, or null
+
+const LIMIT_CHOICES = [15, 30, 45, 60, 90, 120, 180];
+const fmtLimit = (m) => (m < 60 ? `${m} min` : m === 60 ? '1 hour' : `${m / 60} hours`);
+
+function editGoal(goal) {
+  goalEditing = goal;
+  renderTime();
+}
+
+async function saveGoal(form) {
+  const domain = normalizeSite(form.site.value);
+  if (!domain) { form.site.focus(); return; }
+  const minutes = Number(form.minutes.value);
+  const block = form.block.checked;
+  await update('timeGoals', (goals) => {
+    const existing = goals.find((g) => g.domain === domain || g.id === goalEditing?.id);
+    if (existing) Object.assign(existing, { domain, minutes, block });
+    else goals.push({ id: uid(), domain, minutes, block });
+    return goals;
+  });
+  goalEditing = null;
+  chrome.runtime.sendMessage({ type: 'checkGoals' }); // apply right away (blocks now if you're already past it)
+}
+
+async function removeGoal(id) {
+  await update('timeGoals', (goals) => goals.filter((g) => g.id !== id));
+  chrome.runtime.sendMessage({ type: 'checkGoals' });
+}
+
+async function renderGoals(stats) {
+  const [goals, extra] = await Promise.all([get('timeGoals'), get('goalExtra')]);
+  const box = $('#goals');
+  const rows = goalStatus(goals, stats, extra).map(({ goal, used, limit, left, state }) =>
+    el('li', { class: `goal ${state}` },
+      siteIcon('https://' + goal.domain, 18),
+      el('span', { class: 'name' }, goal.domain, goal.block && el('span', { class: 'lock', title: 'Blocked when the limit is reached' }, ' · blocks')),
+      el('span', { class: 'dur' }, state === 'over' ? `${fmtDuration(-left) === '<1m' ? 'at' : fmtDuration(-left) + ' over'} limit` : `${fmtDuration(used)} of ${fmtDuration(limit)}`),
+      el('span', { class: 'goal-actions' },
+        iconBtn('pencil', 'Change this limit', () => editGoal({ ...goal })),
+        iconBtn('x', 'Remove this limit', () => removeGoal(goal.id))),
+      el('div', { class: 'track' }, el('div', { class: 'fill', style: `width:${Math.min(100, Math.max(2, (used / limit) * 100))}%` }))));
+
+  let form = null;
+  if (goalEditing) {
+    const g = goalEditing;
+    const minutes = g.minutes || 60;
+    const choices = LIMIT_CHOICES.includes(minutes) ? LIMIT_CHOICES : [...LIMIT_CHOICES, minutes].sort((a, b) => a - b);
+    const today = Object.keys(stats[todayKey()] || {});
+    form = el('form', { class: 'goal-form', onsubmit: (e) => { e.preventDefault(); saveGoal(e.target); } },
+      el('div', { class: 'goal-form-title' }, g.id ? 'Change daily limit' : 'Set a daily limit'),
+      el('div', { class: 'goal-fields' },
+        el('input', { name: 'site', placeholder: 'Site, e.g. youtube.com', value: g.domain || '', list: 'goal-sites', required: true, 'aria-label': 'Site' }),
+        el('select', { name: 'minutes', 'aria-label': 'Daily limit' },
+          ...choices.map((m) => el('option', { value: m, selected: m === minutes }, fmtLimit(m))))),
+      el('datalist', { id: 'goal-sites' }, ...today.map((d) => el('option', { value: d }))),
+      el('label', { class: 'goal-check' }, el('input', { type: 'checkbox', name: 'block', checked: !!g.block }), 'Block it when I reach the limit'),
+      el('div', { class: 'goal-form-actions' },
+        el('button', { type: 'button', class: 'quiet small', onclick: () => editGoal(null) }, 'Cancel'),
+        el('button', { class: 'primary small' }, 'Save limit')));
+  }
+
+  box.replaceChildren(
+    (rows.length || form) ? el('div', { class: 'goals-title' }, 'Daily limits') : '',
+    rows.length ? el('ul', { class: 'bars goal-list' }, ...rows) : '',
+    form || el('button', { class: 'quiet small add-limit', onclick: () => editGoal({}) }, icon('plus', 14), rows.length ? 'Add a limit' : 'Set a daily limit'));
+  if (form && !goalEditing.domain) form.site.focus();
+}
+
+function drawSiteBars(rows, canLimit = false) {
+  const max = rows[0]?.[1] || 1;
+  $('#time').replaceChildren(...rows.map(([domain, ms]) =>
+    el('li', {},
+      siteIcon('https://' + domain, 18),
+      el('span', { class: 'name' }, domain),
+      el('span', { class: 'dur' }, fmtDuration(ms),
+        canLimit && el('button', { class: 'set-limit', title: `Set a daily limit for ${domain}`, 'aria-label': `Set a daily limit for ${domain}`,
+          onclick: () => editGoal({ domain: domain.replace(/^(m|mobile)\./, '') }) }, icon('target', 14))),
+      el('div', { class: 'track' }, el('div', { class: 'fill', style: `width:${Math.max(3, (ms / max) * 100)}%` })))));
+}
+
+// ---------- Search ----------
+
+const searchEl = $('#search');
+const resultsEl = $('#results');
+let results = [];
+let selected = 0;
+
+async function focusTab(tab) {
+  await chrome.tabs.update(tab.id, { active: true });
+  await chrome.windows.update(tab.windowId, { focused: true });
+}
+const openUrl = (url) => { location.href = url; };
+
+async function runSearch() {
+  const q = searchEl.value.trim();
+  if (!q) { resultsEl.hidden = true; results = []; return; }
+  const ql = q.toLowerCase();
+  const hit = (...fields) => fields.some((f) => f?.toLowerCase().includes(ql));
+
+  const [tabs, saved, links, bookmarks, me] = await Promise.all([
+    chrome.tabs.query({}), get('readLater'), get('quickLinks'), chrome.bookmarks.search(q), chrome.tabs.getCurrent(),
+  ]);
+  const snoozed = await get('snoozed');
+
+  results = [
+    ...tabs.filter((t) => t.id !== me?.id && hit(t.title, t.url)).slice(0, 6)
+      .map((t) => ({ kind: 'Tab', title: t.title, url: t.url, go: () => focusTab(t) })),
+    ...links.filter((l) => hit(l.title, l.url)).slice(0, 3)
+      .map((l) => ({ kind: 'Link', title: l.title || hostOf(l.url), url: l.url, go: () => openUrl(l.url) })),
+    ...saved.filter((i) => hit(i.title, i.url, i.note)).slice(0, 4)
+      .map((i) => ({ kind: 'Saved', title: i.title, url: i.url, go: () => openUrl(i.url) })),
+    ...snoozed.filter((i) => hit(i.title, i.url)).slice(0, 3)
+      .map((i) => ({ kind: 'Snoozed', title: i.title, url: i.url, go: () => { removeSnoozed(i.id); openUrl(i.url); } })),
+    ...bookmarks.filter((b) => b.url).slice(0, 6)
+      .map((b) => ({ kind: 'Bookmark', title: b.title || b.url, url: b.url, go: () => openUrl(b.url) })),
+    { kind: 'Web', title: `Search the web for “${q}”`, go: () => chrome.search.query({ text: q, disposition: 'CURRENT_TAB' }) },
+  ];
+  selected = 0;
+  drawResults();
+}
+
+function drawResults() {
+  resultsEl.replaceChildren(...results.map((r, i) =>
+    el('li', {
+      class: i === selected ? 'sel' : '',
+      onmousedown: (e) => { e.preventDefault(); r.go(); },
+      onmouseenter: () => { selected = i; drawResults(); },
+    },
+      r.url ? siteIcon(r.url, 20) : el('span', { class: 'web-icon' }, icon('search', 18)),
+      el('span', { class: 't' }, r.title),
+      r.url && el('span', { class: 'u' }, hostOf(r.url)),
+      el('span', { class: 'kind' }, r.kind))));
+  resultsEl.hidden = !results.length;
+  resultsEl.children[selected]?.scrollIntoView({ block: 'nearest' });
+}
+
+searchEl.addEventListener('input', debounce(runSearch, 90));
+searchEl.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!results.length) return;
+    selected = (selected + (e.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length;
+    drawResults();
+  } else if (e.key === 'Enter') {
+    results[selected]?.go();
+  } else if (e.key === 'Escape') {
+    searchEl.value = '';
+    resultsEl.hidden = true;
+    searchEl.blur();
+  }
+});
+searchEl.addEventListener('blur', () => setTimeout(() => (resultsEl.hidden = true), 120));
+searchEl.addEventListener('focus', () => { if (results.length) resultsEl.hidden = false; });
+
+// Keyboard: "/" to search, "Z" to hide/show panels (when not typing).
+document.addEventListener('keydown', (e) => {
+  const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName);
+  if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === '/') { e.preventDefault(); searchEl.focus(); }
+  if (e.key === 'z' || e.key === 'Z') toggleZen();
+  if (e.key === 'Escape' && editing) { editing = false; renderDock(); }
+  if (e.key === 'Escape') closeSceneMenu();
+});
+
+// Close the add-link form when clicking elsewhere.
+document.addEventListener('mousedown', (e) => {
+  const form = $('#link-form');
+  if (!form.hidden && !form.contains(e.target) && !e.target.closest('.ghost-tile')) closeLinkForm();
+});
+
+// ---------- Wiring ----------
+
+const renderers = {
+  quickLinks: renderDock,
+  todos: renderTodos,
+  notes: renderNotes,
+  sessions: renderSessions,
+  readLater: renderReadLater,
+  snoozed: renderSnoozed,
+  focus: renderFocus,
+  blockedSites: renderSites,
+  timeStats: renderTime,
+  timeView: renderTime,
+  timeGoals: renderTime,
+  goalExtra: renderTime,
+  zen: renderZen,
+  sceneMode: renderSceneMode,
+  weatherSettings: renderWeather,
+  weather: renderWeather,
+};
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  for (const key of Object.keys(changes)) renderers[key]?.();
+});
+
+const refreshTabs = debounce(renderTabStats, 150);
+chrome.tabs.onCreated.addListener(refreshTabs);
+chrome.tabs.onRemoved.addListener(refreshTabs);
+chrome.tabs.onUpdated.addListener((_id, change) => { if (change.url) refreshTabs(); });
+
+// Refresh "5m ago" labels and the clock when you come back to this tab.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { renderClock(); renderTabStats(); renderSessions(); renderReadLater(); renderSnoozed(); renderTime(); renderWeather(); updateWeather(); }
+});
+
+renderClock();
+// Tick exactly on the minute, so the clock changes when your computer's does.
+(function tickClock() {
+  renderClock();
+  setTimeout(tickClock, 60000 - (Date.now() % 60000) + 50);
+})();
+renderTabStats();
+Object.entries(renderers).forEach(([key, r]) => key !== 'sceneMode' && key !== 'weather' && r());
+updateWeather();

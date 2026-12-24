@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>New Tab</title>
+  <link rel="stylesheet" href="../lib/base.css">
+  <link rel="stylesheet" href="../lib/scene.css">
+  <link rel="stylesheet" href="newtab.css">
+</head>
+<body>
+  <div id="scene" aria-hidden="true"></div>
+  <div class="scrim" aria-hidden="true"></div>
+
+  <div class="topbar">
+    <div class="top-left">
+      <div class="date" id="date"></div>
+      <button id="weather-chip" class="weather-chip" hidden></button>
+    </div>
+    <div class="top-actions">
+      <button id="focus-pill" class="pill" hidden></button>
+      <div class="scene-picker">
+        <button id="scene-btn" class="quiet round" title="Scene" aria-haspopup="menu" aria-expanded="false"></button>
+        <div id="scene-menu" class="scene-menu glass" role="menu" hidden></div>
+      </div>
+      <button id="zen-btn" class="quiet round" title="Hide panels to enjoy the view (Z)"><svg data-icon="mountain"></svg></button>
+    </div>
+  </div>
+
+  <section class="hero">
+    <div class="clock" id="clock"><span id="clock-time"></span><span id="clock-period" class="period"></span></div>
+    <div class="greeting" id="greeting"></div>
+
+    <div class="search-wrap">
+      <div class="search glass">
+        <svg data-icon="search" data-size="20"></svg>
+        <input id="search" type="search" placeholder="Search your tabs, bookmarks and saved pages, or the web" autocomplete="off" spellcheck="false" aria-label="Search">
+        <kbd>/</kbd>
+      </div>
+      <ul id="results" class="results glass" hidden></ul>
+    </div>
+
+    <nav class="dock" id="dock" aria-label="Quick links"></nav>
+
+    <form id="link-form" class="link-form glass" hidden>
+      <div class="link-form-title">Add a quick link</div>
+      <input name="url" placeholder="Website, e.g. youtube.com" required>
+      <input name="title" placeholder="Name (optional)">
+      <div class="link-form-actions">
+        <button type="button" class="quiet" id="link-cancel">Cancel</button>
+        <button class="primary">Add link</button>
+      </div>
+    </form>
+  </section>
+
+  <main class="panels" id="panels">
+    <div class="col">
+      <section class="panel glass">
+        <header><h2><svg data-icon="list"></svg>To-do</h2><span class="meta" id="todo-count"></span></header>
+        <form id="todo-form" class="add-row">
+          <input name="text" placeholder="Add a task and press Enter" required aria-label="New task">
+        </form>
+        <ul id="todos" class="list"></ul>
+        <button class="quiet small" id="todo-clear" hidden>Clear completed</button>
+      </section>
+
+      <section class="panel glass">
+        <header><h2><svg data-icon="note"></svg>Notes</h2><span class="meta" id="notes-status"></span></header>
+        <textarea id="notes" placeholder="A scratchpad for anything. Saves as you type." aria-label="Notes"></textarea>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="panel glass">
+        <header><h2><svg data-icon="tabs"></svg>Tabs</h2><span class="meta" id="tab-count"></span></header>
+        <div class="tab-tools">
+          <button id="dup-btn"><svg data-icon="copy" data-size="16"></svg><span>Close duplicates</span></button>
+          <button id="group-btn"><svg data-icon="layers" data-size="16"></svg><span>Group by site</span></button>
+        </div>
+        <form id="session-form" class="add-row">
+          <input name="name" placeholder="Name this window" aria-label="Session name">
+          <button class="primary"><svg data-icon="save" data-size="16"></svg>Save</button>
+        </form>
+        <ul id="sessions" class="list"></ul>
+      </section>
+
+      <section class="panel glass">
+        <header><h2><svg data-icon="snooze"></svg>Snoozed</h2><span class="meta" id="snooze-count"></span></header>
+        <ul id="snoozed" class="list"></ul>
+      </section>
+
+      <section class="panel glass">
+        <header><h2><svg data-icon="bookmark"></svg>Read later</h2><span class="meta" id="rl-count"></span></header>
+        <ul id="readlater" class="list"></ul>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="panel glass" id="focus-card">
+        <header><h2><svg data-icon="target"></svg>Focus</h2></header>
+        <div id="focus-body"></div>
+        <details class="blocked-sites">
+          <summary><span>Blocked during focus</span><span class="meta" id="sites-count"></span></summary>
+          <div id="sites" class="chips"></div>
+          <form id="site-form" class="add-row">
+            <input name="site" placeholder="Add a site, e.g. netflix.com" required aria-label="Site to block">
+          </form>
+        </details>
+      </section>
+
+      <section class="panel glass">
+        <header>
+          <h2><svg data-icon="clock"></svg>Time</h2>
+          <div class="seg time-seg" role="tablist" aria-label="Time range">
+            <button role="tab" data-view="today">Today</button>
+            <button role="tab" data-view="week">Week</button>
+          </div>
+        </header>
+        <div class="time-head" id="time-total"></div>
+        <div id="time-week" class="week" hidden></div>
+        <div id="goals" class="goals"></div>
+        <ul id="time" class="bars"></ul>
+      </section>
+    </div>
+  </main>
+
+  <script type="module" src="newtab.js"></script>
+</body>
+</html>

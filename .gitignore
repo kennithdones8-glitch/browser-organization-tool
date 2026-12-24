@@ -1,0 +1,9 @@
+# Packaged builds and local clutter
+*.zip
+*.crx
+*.pem
+node_modules/
+.env
+.env.*
+.DS_Store
+Thumbs.db

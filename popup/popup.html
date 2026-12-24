@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="../lib/base.css">
+  <link rel="stylesheet" href="../lib/scene.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="hero">
+    <div id="scene" aria-hidden="true"></div>
+    <div class="hero-text">
+      <div class="brand">Homebase</div>
+      <div class="time" id="time"></div>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-card">
+      <div class="page">
+        <span class="icon-slot" id="page-icon"></span>
+        <div class="page-text">
+          <div id="page-title" class="title"></div>
+          <div id="page-host" class="host"></div>
+        </div>
+      </div>
+      <div id="save-view">
+        <textarea id="note" rows="2" placeholder="Why are you saving this? (optional)"></textarea>
+        <div class="row">
+          <button id="save" class="primary"><svg data-icon="bookmark" data-size="16"></svg><span>Save for later</span></button>
+          <button id="save-close" title="Save, then close this tab"><span>Save &amp; close</span></button>
+          <button id="snooze-open" class="snooze-open" title="Snooze: close this tab and bring it back later"><svg data-icon="snooze" data-size="17"></svg><span>Snooze</span></button>
+        </div>
+      </div>
+      <div id="snooze-view" class="snooze-view" hidden>
+        <div class="snooze-head">
+          <span>Close it now, bring it back…</span>
+          <button id="snooze-back" class="quiet small">Cancel</button>
+        </div>
+        <div id="snooze-grid" class="snooze-grid"></div>
+        <form id="snooze-form" class="snooze-custom">
+          <input id="snooze-at" type="datetime-local" required aria-label="Pick a date and time">
+          <button class="primary">Snooze</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="tools">
+      <button id="dups" class="tool"><svg data-icon="copy"></svg><span>Close duplicates</span></button>
+      <button id="session" class="tool"><svg data-icon="save"></svg><span>Save window</span></button>
+      <button id="group" class="tool"><svg data-icon="layers"></svg><span>Group by site</span></button>
+    </section>
+
+    <section id="focus" class="focus"></section>
+  </main>
+
+  <footer>
+    <a href="#" id="open-dash"><svg data-icon="mountain" data-size="16"></svg>Open dashboard</a>
+    <span class="hint"><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> saves instantly</span>
+  </footer>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

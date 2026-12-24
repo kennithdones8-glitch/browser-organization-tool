@@ -1,0 +1,37 @@
+/* Layers for the painted background (see scene.js). */
+.scene {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: #1a1030;
+  z-index: 0;
+}
+.scene-layer {
+  position: absolute;
+  will-change: transform;
+}
+.scene-layer canvas { display: block; }
+
+/* Clouds drift slowly back and forth across the sky. */
+.scene-animated .scene-clouds canvas {
+  animation: scene-drift 420s ease-in-out infinite alternate;
+}
+@keyframes scene-drift {
+  from { transform: translateX(0); }
+  to { transform: translateX(-26%); }
+}
+
+/* Film grain hides gradient banding and makes it feel painted, not digital. */
+.scene-grain {
+  position: absolute;
+  inset: 0;
+  opacity: 0.07;
+  mix-blend-mode: overlay;
+  pointer-events: none;
+}
+.scene-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse 120% 90% at 55% 45%, transparent 55%, rgba(8, 4, 14, 0.55) 100%);
+}
