@@ -14,6 +14,8 @@ More screenshots are in [`docs/screenshots`](docs/screenshots).
 |---|---|
 | **Dashboard** (new tab) | Clock and greeting over a living scene that changes through the day (drifting clouds, fireflies at night, birds by day, mouse parallax); search across open tabs, bookmarks, saved pages and quick links (or the web); a dock of quick links; to-do list; notes |
 | **Tasks** | Type tasks in plain words: *Call mom tomorrow #home*, *Report fri #work*, *Pay rent every month*, *Dentist next tue*, *Taxes apr 15*. A line under the box shows what Homebase understood. **Today** shows undated, due and overdue tasks; **Upcoming** shows what's scheduled, by day; **All** shows everything. Click a #project to see only that project (new tasks then join it). Click a task to edit it, or the clock button to pick a date. Ticking off a repeating task brings back the next one. Dates are only read from the end, so *Watch Friday Night Lights* stays as it is. |
+| **Places and seasons** | In the scene menu (top right), pick a **place**: the forest lake or a coast with sea cliffs and a lighthouse (its beam sweeps after dark). Pick a **season**, or leave it on Auto to follow the date: blossoms in spring, golden trees and falling leaves in autumn, snow in winter. If your weather city is south of the equator, Auto flips the seasons. |
+| **Customize** | Scene menu → *Customize layout & colors…* (or type `customize`). Drag panels by their title bar or use their arrows to move them between the three columns, hide the ones you don't use (bring them back from the Hidden row), pick an accent color, and choose clear, normal or solid panels. *Reset layout* goes back to the standard columns, with undo. Press Esc or Done when finished. |
 | **Command bar** | Press **Ctrl+K** (⌘K on a Mac) or **/** and type a command into the search box: `add Buy milk tomorrow`, `focus 50`, `stop focus`, `limit reddit.com 15 block`, `note Buy stamps`, `save window Trip`, `open Trip`, `close duplicates`, `group tabs`, `sunset`, `zen`, `back up`. Type `help` to see them all. The search box also finds your tasks and saved windows. |
 | **Quick links** | Starts with YouTube, Gmail, Google, Maps, Drive and Calendar. Click **Add** for more; click **Edit** to remove links or drag them into a new order |
 | **Tabs** | Close duplicate tabs, group tabs by site, save a whole window as a named session and reopen it later |
@@ -76,7 +78,7 @@ The scene isn't a photo. `lib/scene.js` paints it in code, so it stays sharp at 
 
 The animation pauses when the tab is in the background or you haven't moved the mouse for 45 seconds, and turns off entirely if your computer has "reduce motion" switched on.
 
-Want different colors? Each moment of the day is a palette near the top of `lib/sky-time.js`.
+Want different colors? Each moment of the day is a palette near the top of `lib/sky-time.js`; `seasonize()` there recolors the land for each season. Add `?place=coast&season=winter&time=17:00` to the dashboard's address to preview a look without changing your settings.
 
 ## How the code is organized
 
@@ -93,10 +95,11 @@ lib/commands.js    Commands typed in the search box ("focus 25", "add …", "hel
 lib/notes.js       Several notes: names, #tags, order
 lib/search.js      One search across everything: matching every word and ranking results
 lib/analytics.js   Day summaries and the weekly review (lib/analytics-store.js saves them)
+lib/layout.js      Panel layout (columns, hidden panels), accent colors and glass strength
 lib/tabs.js        Duplicates, grouping, saved sessions
 lib/snooze.js      Tab snoozing: the preset times, saving a snoozed tab, reopening it when it's due
 lib/focus.js       Starting/stopping focus mode and the site-blocking rules
-lib/scene.js       The painted background, drawn in code (sky, sun, moon, clouds, mountains, lake, forest, fireflies, birds)
+lib/scene.js       The painted background, drawn in code: sky, sun, moon, clouds, birds, and the two places (forest lake, coast) with their seasonal touches
 lib/weather.js     Real weather: city search, fetching the forecast, and turning it into what the scene draws
 lib/sky-time.js    Time of day: sunrise/sunset estimate, moon phase, and the color palette for each part of the day
 lib/scene.css      Layering, cloud drift, grain and vignette for the scene

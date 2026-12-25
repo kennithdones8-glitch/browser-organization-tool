@@ -5,12 +5,13 @@ import { get, set, update, withLock, uid, hostOf, todayKey, normalizeSite, el, t
 import { findDuplicates, closeDuplicates, saveWindowSession, restoreSession, groupBySite } from '../lib/tabs.js';
 import { startFocus, stopFocus, setBlockedSites } from '../lib/focus.js';
 import { icon, hydrateIcons, siteIcon } from '../lib/ui.js';
-import { mountScene } from '../lib/scene.js';
-import { MODES, rgba } from '../lib/sky-time.js';
+import { mountScene, PLACES } from '../lib/scene.js';
+import { MODES, SEASONS, seasonOf, rgba } from '../lib/sky-time.js';
 import { fmtWake, removeSnoozed } from '../lib/snooze.js';
 import { goalStatus } from '../lib/goals.js';
 import { MAIN_NOTE, tagsOf, noteName, sortNotes, makeNote, appendLine } from '../lib/notes.js';
 import { rank } from '../lib/search.js';
+import { PANELS, normalizeLayout, movePanel, placePanel, hidePanel, showPanel, findPanel, ACCENTS, GLASS } from '../lib/layout.js';
 import { weekReview, change, addDays } from '../lib/analytics.js';
 import { countTask, rollup } from '../lib/analytics-store.js';
 import { parseTask, describe, fmtDue, nextDue, taskView, projectsOf, REPEAT_LABEL } from '../lib/tasks.js';
@@ -22,8 +23,12 @@ import { refreshWeather, sceneWeather, loadSceneWeather, searchPlaces, fmtTemp, 
 const $ = (s) => document.querySelector(s);
 
 // Panels pick up a tint that matches the sky (bluer by day, deeper at night).
+let glassScale = 1; // from the theme: clear, normal or solid panels
+let lastSky = null;
 function applySkyTheme(state) {
-  document.documentElement.style.setProperty('--glass', rgba(state.palette.glass));
+  lastSky = state;
+  const [r, g, b, a] = state.palette.glass;
+  document.documentElement.style.setProperty('--glass', rgba([r, g, b, Math.min(0.94, a * glassScale)]));
   document.documentElement.dataset.phase = state.phase;
   renderSceneButton(state);
 }
@@ -137,6 +142,9 @@ async function renderSceneMenu() {
     option('auto'),
     el('hr'),
     ...['dawn', 'day', 'sunset', 'night'].map(option),
+    el('hr'),
+    await placeSection(),
+    el('button', { role: 'menuitem', onclick: () => { closeSceneMenu(); setCustomizing(true); } }, icon('panels', 17), 'Customize layout & colors…'),
     el('hr'),
     await weatherSection(),
     el('hr'),
@@ -352,6 +360,35 @@ async function renderSceneMode() {
   if (!preview) scene.setMode(await get('sceneMode'));
 }
 
+// South of the equator (judged from your weather city) the seasons flip.
+const isSouthern = async () => ((await get('weatherSettings')).place?.lat ?? 1) < 0;
+
+// ?place=coast&season=winter in the address previews a look without saving it.
+const previewLook = Object.fromEntries(['place', 'season'].map((k) => [k, new URLSearchParams(location.search).get(k)]));
+
+async function renderPlace() {
+  const [place, season, south] = await Promise.all([get('scenePlace'), get('sceneSeason'), isSouthern()]);
+  scene.setPlace(previewLook.place || place);
+  scene.setSeason(previewLook.season || season, south);
+  if (!$('#scene-menu').hidden) renderSceneMenu();
+}
+
+// Where the scene is, and what season it shows: small chips in the menu.
+async function placeSection() {
+  const [place, season, south] = await Promise.all([get('scenePlace'), get('sceneSeason'), isSouthern()]);
+  const chips = (label, options, current, key) => el('div', { class: 'menu-row' },
+    el('span', { class: 'menu-label' }, label),
+    el('div', { class: 'menu-chips', role: 'radiogroup', 'aria-label': label },
+      ...Object.entries(options).map(([k, name]) => el('button', {
+        role: 'radio', 'aria-checked': String(current === k), class: 'menu-chip',
+        title: k === 'auto' ? `Follow the date (now ${SEASONS[seasonOf(new Date(), south)].toLowerCase()})` : name,
+        onclick: () => set(key, k),
+      }, k === 'auto' ? 'Auto' : name))));
+  return el('div', {},
+    chips('Place', PLACES, place, 'scenePlace'),
+    chips('Season', SEASONS, season, 'sceneSeason'));
+}
+
 // Preview any time of day by opening this page with ?time=HH:MM (e.g. ?time=6:45).
 function previewClock() {
   const m = /^(\d{1,2}):(\d{2})$/.exec(new URLSearchParams(location.search).get('time') || '');
@@ -361,6 +398,9 @@ function previewClock() {
 const preview = previewClock();
 const scene = mountScene($('#scene'), {
   mode: preview ? 'auto' : await get('sceneMode'),
+  place: previewLook.place || await get('scenePlace'),
+  season: previewLook.season || await get('sceneSeason'),
+  southern: await isSouthern(),
   weather: await loadSceneWeather(new URLSearchParams(location.search).get('weather') || undefined),
   onState: applySkyTheme,
   now: preview,
@@ -1311,6 +1351,136 @@ searchEl.addEventListener('keydown', (e) => {
 searchEl.addEventListener('blur', () => setTimeout(() => (resultsEl.hidden = true), 120));
 searchEl.addEventListener('focus', () => { if (results.length) resultsEl.hidden = false; });
 
+// ---------- Layout and look: move, hide and restyle the panels ----------
+// The panels stay in the page (so everything keeps working); they're just
+// moved between the three columns, or hidden.
+
+const columnsEl = [...document.querySelectorAll('#panels > .col')];
+const panelEl = (id) => document.querySelector(`[data-panel="${id}"]`);
+let layoutNow = normalizeLayout(null);
+
+async function renderLayout() {
+  layoutNow = normalizeLayout(await get('layout'));
+  layoutNow.columns.forEach((ids, c) => {
+    const col = columnsEl[c];
+    ids.forEach((id, i) => {
+      const p = panelEl(id);
+      p.hidden = false;
+      if (col.children[i] !== p) col.insertBefore(p, col.children[i] || null); // only moves what changed
+    });
+  });
+  for (const id of layoutNow.hidden) panelEl(id).hidden = true;
+  if (document.body.classList.contains('customizing')) renderStudio();
+}
+const saveLayout = (next) => set('layout', next);
+
+// Each panel gets a small toolbar, shown only while customizing.
+for (const id of Object.keys(PANELS)) {
+  const p = panelEl(id);
+  const name = PANELS[id];
+  const tool = (iconName, label, fn) => el('button', { class: 'quiet round', title: label, 'aria-label': label, onclick: fn }, icon(iconName, 15));
+  p.prepend(el('div', { class: 'panel-tools', role: 'toolbar', 'aria-label': `Move or hide ${name}` },
+    el('span', { class: 'grip-label' }, icon('grip', 14), name),
+    tool('prev', `Move ${name} left`, () => saveLayout(movePanel(layoutNow, id, 'left'))),
+    tool('up', `Move ${name} up`, () => saveLayout(movePanel(layoutNow, id, 'up'))),
+    tool('down', `Move ${name} down`, () => saveLayout(movePanel(layoutNow, id, 'down'))),
+    tool('next', `Move ${name} right`, () => saveLayout(movePanel(layoutNow, id, 'right'))),
+    tool('eyeOff', `Hide ${name}`, () => saveLayout(hidePanel(layoutNow, id)))));
+
+  // Drag by the panel while customizing.
+  p.addEventListener('dragstart', (e) => {
+    if (e.target !== p) return; // a link or text being dragged out of the panel
+    e.dataTransfer.setData('text/homebase-panel', id);
+    e.dataTransfer.effectAllowed = 'move';
+    p.classList.add('dragging');
+  });
+  p.addEventListener('dragend', () => { p.classList.remove('dragging'); columnsEl.forEach((c) => c.classList.remove('drop-here')); });
+}
+columnsEl.forEach((col, c) => {
+  const indexAt = (y) => {
+    const panels = [...col.children].filter((x) => x.dataset.panel && !x.hidden && !x.classList.contains('dragging'));
+    const i = panels.findIndex((x) => { const r = x.getBoundingClientRect(); return y < r.top + r.height / 2; });
+    const before = i < 0 ? null : panels[i].dataset.panel;
+    const ids = layoutNow.columns[c];
+    return before ? ids.indexOf(before) : ids.length;
+  };
+  col.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer.types.includes('text/homebase-panel')) return;
+    e.preventDefault();
+    columnsEl.forEach((x) => x.classList.toggle('drop-here', x === col));
+  });
+  col.addEventListener('drop', (e) => {
+    const id = e.dataTransfer.getData('text/homebase-panel');
+    if (!id) return;
+    e.preventDefault();
+    col.classList.remove('drop-here');
+    saveLayout(placePanel(layoutNow, id, c, indexAt(e.clientY)));
+  });
+});
+
+async function renderTheme() {
+  const theme = { accent: 'amber', glass: 'normal', ...(await get('theme')) };
+  const a = ACCENTS[theme.accent] || ACCENTS.amber;
+  const root = document.documentElement.style;
+  if (a.gradient) { root.setProperty('--amber', a.color); root.setProperty('--sunset', a.gradient); root.setProperty('--accent-ink', a.ink); }
+  else for (const v of ['--amber', '--sunset', '--accent-ink']) root.removeProperty(v); // the original look
+  glassScale = (GLASS[theme.glass] || GLASS.normal).scale;
+  document.documentElement.dataset.glass = theme.glass;
+  if (lastSky) applySkyTheme(lastSky);
+  if (document.body.classList.contains('customizing')) renderStudio();
+}
+
+async function renderStudio() {
+  const theme = { accent: 'amber', glass: 'normal', ...(await get('theme')) };
+  const setTheme = (change) => set('theme', { ...theme, ...change });
+  $('#studio').replaceChildren(
+    el('div', { class: 'studio-main' },
+      el('div', {},
+        el('h2', {}, 'Customize your dashboard'),
+        el('p', { class: 'time-sub' }, 'Drag a panel by its title bar, or use its arrows. Hidden panels wait here until you bring them back.')),
+      el('div', { class: 'studio-actions' },
+        el('button', { class: 'quiet small', onclick: resetLayout }, 'Reset layout'),
+        el('button', { class: 'primary small', onclick: () => setCustomizing(false) }, 'Done'))),
+    el('div', { class: 'studio-row' },
+      el('span', { class: 'menu-label' }, 'Hidden'),
+      layoutNow.hidden.length
+        ? el('div', { class: 'menu-chips' }, ...layoutNow.hidden.map((id) => el('button', {
+          class: 'menu-chip', title: `Show ${PANELS[id]}`, onclick: () => saveLayout(showPanel(layoutNow, id)),
+        }, icon('eye', 13), PANELS[id])))
+        : el('span', { class: 'time-sub' }, 'Nothing hidden')),
+    el('div', { class: 'studio-row' },
+      el('span', { class: 'menu-label' }, 'Accent'),
+      el('div', { class: 'menu-chips', role: 'radiogroup', 'aria-label': 'Accent color' }, ...Object.entries(ACCENTS).map(([k, a]) => el('button', {
+        class: 'menu-chip swatch', role: 'radio', 'aria-checked': String(theme.accent === k), onclick: () => setTheme({ accent: k }),
+      }, el('span', { class: 'dot', style: `background:${a.gradient || a.swatch}` }), a.name)))),
+    el('div', { class: 'studio-row' },
+      el('span', { class: 'menu-label' }, 'Panels'),
+      el('div', { class: 'menu-chips', role: 'radiogroup', 'aria-label': 'How see-through the panels are' }, ...Object.entries(GLASS).map(([k, g]) => el('button', {
+        class: 'menu-chip', role: 'radio', 'aria-checked': String(theme.glass === k), onclick: () => setTheme({ glass: k }),
+      }, g.name)))));
+}
+
+async function resetLayout() {
+  const before = await get('layout');
+  await set('layout', null);
+  toast('Layout reset to the standard columns.', { action: { label: 'Undo', run: () => set('layout', before) } });
+}
+
+async function setCustomizing(on) {
+  document.body.classList.toggle('customizing', on);
+  $('#studio').hidden = !on;
+  for (const id of Object.keys(PANELS)) panelEl(id).draggable = on;
+  if (on) {
+    if (await get('zen')) await set('zen', false);
+    await renderStudio();
+    $('#studio').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    $('#studio button.primary')?.focus();
+  }
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.body.classList.contains('customizing') && !e.target.closest('input, textarea')) setCustomizing(false);
+});
+
 // ---------- Weekly review ----------
 // Cards for the 7 days ending `reviewEnd`, compared with the week before.
 // The arrows step back through older weeks, as far as your history goes.
@@ -1445,6 +1615,7 @@ async function runCommand(c) {
     case 'open': { const s = (await get('sessions')).find((x) => x.id === a.id); if (s) restoreSession(s); return; }
     case 'backup': return downloadBackup();
     case 'review': return openReview();
+    case 'customize': return setCustomizing(true);
   }
 }
 
@@ -1507,7 +1678,11 @@ const renderers = {
   goalExtra: renderTime,
   zen: renderZen,
   sceneMode: renderSceneMode,
-  weatherSettings: renderWeather,
+  scenePlace: renderPlace,
+  layout: renderLayout,
+  theme: renderTheme,
+  sceneSeason: renderPlace,
+  weatherSettings: () => { renderWeather(); renderPlace(); },
   weather: renderWeather,
   googleIcons: () => { renderDock(); renderReadLater(); renderSessions(); renderSnoozed(); renderSites(); renderTime(); },
 };
@@ -1535,5 +1710,5 @@ renderClock();
 })();
 renderTabStats();
 await migrate().catch(console.error); // usually already done by the background; this is just in case
-Object.entries(renderers).forEach(([key, r]) => !['sceneMode', 'weather', 'googleIcons'].includes(key) && r());
+Object.entries(renderers).forEach(([key, r]) => !['sceneMode', 'scenePlace', 'sceneSeason', 'weather', 'googleIcons'].includes(key) && r());
 updateWeather();

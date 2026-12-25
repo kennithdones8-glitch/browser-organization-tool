@@ -52,9 +52,10 @@
     </form>
   </section>
 
+  <div id="studio" class="studio glass" hidden></div>
   <main class="panels" id="panels">
     <div class="col">
-      <section class="panel glass">
+      <section class="panel glass" data-panel="todo">
         <header>
           <h2><svg data-icon="list"></svg>To-do</h2>
           <div class="seg time-seg todo-seg" role="tablist" aria-label="Which tasks">
@@ -72,7 +73,7 @@
         <div class="todo-foot"><span class="meta" id="todo-count"></span><button class="quiet small" id="todo-clear" hidden>Clear completed</button></div>
       </section>
 
-      <section class="panel glass">
+      <section class="panel glass" data-panel="notes">
         <header><h2><svg data-icon="note"></svg>Notes</h2><span class="meta" id="notes-status"></span></header>
         <div id="note-tabs" class="note-tabs" role="tablist" aria-label="Your notes"></div>
         <input id="note-title" class="note-title" placeholder="Title" aria-label="Note title" autocomplete="off">
@@ -85,7 +86,7 @@
     </div>
 
     <div class="col">
-      <section class="panel glass">
+      <section class="panel glass" data-panel="tabs">
         <header><h2><svg data-icon="tabs"></svg>Tabs</h2><span class="meta" id="tab-count"></span></header>
         <div class="tab-tools">
           <button id="dup-btn"><svg data-icon="copy" data-size="16"></svg><span>Close duplicates</span></button>
@@ -98,12 +99,12 @@
         <ul id="sessions" class="list"></ul>
       </section>
 
-      <section class="panel glass">
+      <section class="panel glass" data-panel="snoozed">
         <header><h2><svg data-icon="snooze"></svg>Snoozed</h2><span class="meta" id="snooze-count"></span></header>
         <ul id="snoozed" class="list"></ul>
       </section>
 
-      <section class="panel glass">
+      <section class="panel glass" data-panel="read">
         <header>
           <h2><svg data-icon="bookmark"></svg>Read later</h2>
           <div class="seg time-seg read-seg" role="tablist" aria-label="Which pages">
@@ -118,7 +119,7 @@
     </div>
 
     <div class="col">
-      <section class="panel glass" id="focus-card">
+      <section class="panel glass" data-panel="focus" id="focus-card">
         <header><h2><svg data-icon="target"></svg>Focus</h2></header>
         <div id="focus-body"></div>
         <details class="blocked-sites">
@@ -130,7 +131,7 @@
         </details>
       </section>
 
-      <section class="panel glass">
+      <section class="panel glass" data-panel="time">
         <header>
           <h2><svg data-icon="clock"></svg>Time</h2>
           <div class="seg time-seg" role="tablist" aria-label="Time range">
