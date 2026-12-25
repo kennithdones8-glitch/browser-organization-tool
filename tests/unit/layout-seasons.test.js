@@ -21,10 +21,10 @@ test('moving panels with the arrows', () => {
   assert.deepEqual(l.columns[0], ['notes', 'todo']);
   assert.deepEqual(movePanel(l, 'notes', 'up'), l, 'already at the top');
   l = movePanel(l, 'time', 'right');
-  assert.deepEqual(l.columns[2], ['focus', 'time'], 'no column further right');
+  assert.deepEqual(l.columns[2], ['focus', 'time', 'channel'], 'no column further right');
   l = movePanel(l, 'focus', 'left');
   assert.deepEqual(l.columns[1], ['focus', 'tabs', 'snoozed', 'read']);
-  assert.deepEqual(l.columns[2], ['time']);
+  assert.deepEqual(l.columns[2], ['time', 'channel']);
   assert.deepEqual(all(l), Object.keys(PANELS).sort());
 });
 
@@ -33,7 +33,7 @@ test('dragging, hiding and showing', () => {
   l = placePanel(l, 'todo', 0, 2); // to the bottom of its own column
   assert.deepEqual(l.columns[0], ['notes', 'todo']);
   l = placePanel(l, 'todo', 2, 0);
-  assert.deepEqual(l.columns[2], ['todo', 'focus', 'time']);
+  assert.deepEqual(l.columns[2], ['todo', 'focus', 'time', 'channel']);
   l = hidePanel(l, 'snoozed');
   assert.deepEqual([l.columns[1], l.hidden], [['tabs', 'read'], ['snoozed']]);
   l = hidePanel(l, 'notes');

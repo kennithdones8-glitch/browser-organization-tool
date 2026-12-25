@@ -20,6 +20,7 @@ import { briefingFacts, briefingPrompt, BRIEFING_SYSTEM, TASKS_SYSTEM, TASKS_SCH
 import { syncSettings } from '../lib/sync-chrome.js';
 import { syncNow, chooseFolder, reconnect, disconnectFolder, folderAccess } from '../lib/sync-file.js';
 import { parseTask, describe, fmtDue, nextDue, taskView, projectsOf, REPEAT_LABEL } from '../lib/tasks.js';
+import { STUDIO, refreshChannel, nowLine, fmtCount } from '../lib/channel.js';
 import { matchCommands } from '../lib/commands.js';
 import { migrate, getSnapshot, restoreSnapshot } from '../lib/migrate.js';
 import { exportData, backupFileName, parseBackup, summarize, importData } from '../lib/backup.js';
@@ -1987,6 +1988,49 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// ---------- Channel: the video studio on this computer ----------
+
+async function renderChannel() {
+  const box = $('#channel');
+  const last = await get('channelLast');
+  const s = last?.data;
+  $('#channel-when').textContent = !s ? '' : last.open ? nowLine(s) : `Studio closed · from ${timeAgo(last.at)}`;
+  if (!s) {
+    box.replaceChildren(empty('Your video studio isn’t open.', 'Start The Unknown Files on this computer and its videos and numbers show up here.'));
+    return;
+  }
+  const y = s.youtube;
+  const waiting = s.scripts + s.review;
+  const stat = (n, label) => el('div', { class: 'channel-stat' }, el('b', {}, fmtCount(n)), el('span', {}, label));
+  const top = y ? Math.max(1, ...y.days.map((d) => d[1])) : 1;
+  const day = (d) => new Date(`${d}T12:00`).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  box.replaceChildren(...[
+    y && el('div', { class: 'channel-stats' }, stat(y.subs, 'subscribers'), stat(y.views28, 'views in 28 days'), stat(y.views, 'views in total')),
+    y && y.days.length > 0 && el('div', { class: 'channel-days', role: 'img', 'aria-label': `Views a day, ${day(y.days[0][0])} to ${day(y.days.at(-1)[0])}. Busiest day: ${fmtCount(top)} views.` },
+      ...y.days.map(([d, v]) => {
+        const bar = el('i');
+        bar.style.height = v ? `${Math.max(4, (100 * v) / top)}%` : '0';
+        return el('span', { title: `${day(d)}: ${v.toLocaleString()} views` }, bar);
+      })),
+    y && y.top.length > 0 && el('ul', { class: 'list channel-top' }, ...y.top.map((v) => el('li', {},
+      el('a', { href: `https://www.youtube.com/shorts/${v.id}` }, v.title),
+      el('span', { class: 'meta' }, `${fmtCount(v.views)} views${v.watched === null ? '' : ` · ${Math.round(v.watched)}% watched`}`)))),
+    y?.error && el('p', { class: 'time-sub' }, y.error),
+    !y && el('p', { class: 'time-sub' }, 'YouTube isn’t connected in the studio yet, so there are no views to show.'),
+    s.now && el('div', { class: 'channel-now' }, el('span', {}, s.now.title),
+      s.now.total ? el('progress', { max: s.now.total, value: s.now.done, 'aria-label': `${nowLine(s)}: ${s.now.title}` }) : null),
+    s.next && el('p', { class: 'time-sub' }, `Next to post: ${s.next.title}, ${new Date(s.next.at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`),
+    el('div', { class: 'todo-foot' },
+      el('span', { class: 'meta' }, waiting ? `${waiting} waiting for your OK` : `${s.ready} ready to post`),
+      last.open && el('a', { class: 'channel-open', href: `${STUDIO}/#${waiting ? 'approval' : y ? 'analytics' : 'overview'}` }, waiting ? 'Review' : 'Open studio', icon('open', 14))),
+  ].filter(Boolean));
+}
+const channelShown = () => !document.hidden && !panelEl('channel').hidden;
+const updateChannel = () => { if (channelShown()) refreshChannel().catch(() => {}); };
+renderChannel();
+updateChannel();
+setInterval(updateChannel, 30000);
+
 // Keyboard: "/" to search, "Z" to hide/show panels (when not typing).
 document.addEventListener('keydown', (e) => {
   const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName);
@@ -2034,6 +2078,7 @@ const renderers = {
   sceneSeason: renderPlace,
   weatherSettings: () => { renderWeather(); renderPlace(); },
   weather: renderWeather,
+  channelLast: renderChannel,
   googleIcons: () => { renderDock(); renderReadLater(); renderSessions(); renderSnoozed(); renderSites(); renderTime(); },
 };
 
@@ -2049,7 +2094,7 @@ chrome.tabs.onUpdated.addListener((_id, change) => { if (change.url) refreshTabs
 
 // Refresh "5m ago" labels and the clock when you come back to this tab.
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) { renderClock(); renderTabStats(); renderSessions(); renderReadLater(); renderSnoozed(); renderTime(); renderWeather(); updateWeather(); }
+  if (!document.hidden) { renderClock(); renderTabStats(); renderSessions(); renderReadLater(); renderSnoozed(); renderTime(); renderWeather(); updateWeather(); renderChannel(); updateChannel(); }
 });
 
 renderClock();
