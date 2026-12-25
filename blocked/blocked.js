@@ -74,4 +74,8 @@ function showFocus(focus) {
   }
   timer = setInterval(tick, 1000);
   tick();
+  // Focus can end elsewhere (the popup, the dashboard, the timer in the background).
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.focus) { focus = changes.focus.newValue || { active: false, endsAt: 0 }; tick(); }
+  });
 }

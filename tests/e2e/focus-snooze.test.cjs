@@ -47,9 +47,8 @@ test('focus-blocked tabs remember their page', async () => {
     await page.evaluate(async () => (await import('/lib/focus.js')).startFocus(25));
     await tab.waitForURL(/blocked\.html/);
     assert.match(tab.url(), /&from=https:\/\/www\.reddit\.com\/r\/plants$/);
-    await tab.goto('https://www.youtube.com/watch?v=abc').catch(() => {});
-    await tab.waitForURL(/blocked\.html/);
-    assert.match(tab.url(), /&from=https:\/\/www\.youtube\.com\/watch\?v=abc$/);
+    await tab.evaluate(() => { location.href = 'https://www.youtube.com/watch?v=abc'; }).catch(() => {}); // the navigation ends this page
+    await tab.waitForURL(/site=youtube\.com&from=https:\/\/www\.youtube\.com\/watch\?v=abc$/);
     await page.evaluate(async () => (await import('/lib/focus.js')).stopFocus());
     await tab.waitForSelector('text=Back to your page', { timeout: 5000 });
     await tab.click('text=Back to your page');

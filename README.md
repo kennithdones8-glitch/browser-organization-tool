@@ -22,7 +22,9 @@ More screenshots are in [`docs/screenshots`](docs/screenshots).
 | **Opens with Chrome** | Every time you start Chrome, Homebase opens as the first tab, in front, after Chrome restores your old tabs (so you never get a duplicate). Also works when Chrome stays running in the background after you close every window (Windows background apps, Edge startup boost, Mac): the next window you open gets the dashboard. Turn it off in the scene menu: *Open when Chrome starts*. |
 | **Focus** | 25/50/90-minute (or custom) timer that blocks the sites you choose until it ends. When it's over, a blocked tab offers *Back to your page*. |
 | **Your data** | In the scene menu (sun/moon button): *Back up to a file* saves everything to a `.json` file. *Restore from a file* shows what the file holds, then **Merge** (adds what's new and keeps everything you have) or **Replace** (makes Homebase exactly what the file holds). Either way your current data is kept first, so *Undo last restore* puts it back. Use it before reinstalling, or to move to another computer. |
-| **Time today** | How long you spent on each site today (stops counting when you're away from the computer) |
+| **Time today** | How long you spent on each site today. It stops counting after a minute without keyboard or mouse, unless the tab in front is playing sound (a video or a call); it never counts while the screen is locked. |
+| **Undo** | Deleting a to-do, clearing finished tasks, or removing a saved page, saved window, quick link, snoozed tab or daily limit shows *Undo* for a few seconds. |
+| **Touch and keyboard** | On touch screens, the buttons that otherwise appear on hover are always shown. In the dock's Edit mode, the arrow keys move the selected link. |
 
 Shortcuts: **Alt+Shift+H** opens the popup, **Alt+Shift+S** saves the current page. On the dashboard: **/** jumps to search, **Z** hides the panels so you can enjoy the view (or click the mountain icon, top right).
 
@@ -45,7 +47,7 @@ To update: get the new code (`git pull`, or download the ZIP again into the same
 - **Tabs, tab groups, bookmarks, search**: for the tab tools and the dashboard search.
 - **Storage, alarms, idle**: saving your data, the focus timer, and pausing time tracking when you're away.
 - **Notifications**: the "your snoozed tab is back" message, and daily-limit alerts.
-- **Favicon**: requested, but not used yet. Site icons currently come from Google's icon service, which means Google sees the address of each site whose icon is shown. A later release switches to Chrome's own local icons.
+- **Favicon**: site icons come from Chrome's own icon store, on your computer, for sites in your history. Sites Chrome has no icon for show a colored letter. If you'd rather see real icons for those too, turn on *Get missing icons from Google* in the scene menu; Google then sees the address of each of those sites.
 
 Everything you save is stored **only on this computer** (`chrome.storage.local`). The one outside request: site icons are loaded from Google's public favicon service, which receives just the site's address (like `https://youtube.com`), never full page URLs or your data. To turn that off, make `faviconUrl` in `lib/store.js` return `''`, and colored letters are shown instead.
 

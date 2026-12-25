@@ -48,9 +48,9 @@ test('limit, block, 10 more minutes', async () => {
     // Over again, then visiting another video while blocked.
     await setUsage(90);
     await hb.reconcile(dash);
-    await yt.goto('https://www.youtube.com/watch?v=second').catch(() => {});
-    await yt.waitForURL(/reason=limit/);
-    assert.match(yt.url(), /&from=https:\/\/www\.youtube\.com\/watch\?v=second$/);
+    await yt.waitForURL(/reason=limit.*watch\?v=1$/); // the open tab is moved first
+    await yt.evaluate(() => { location.href = 'https://www.youtube.com/watch?v=second'; }).catch(() => {}); // the navigation ends this page
+    await yt.waitForURL(/reason=limit.*&from=https:\/\/www\.youtube\.com\/watch\?v=second$/);
     await yt.click('text=10 more minutes');
     await yt.waitForURL('https://www.youtube.com/watch?v=second');
     assert.deepEqual(hb.errors, []);

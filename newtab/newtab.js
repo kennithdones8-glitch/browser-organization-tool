@@ -43,6 +43,52 @@ function flash(button, text, ms = 1800) {
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
+// ---------- Toasts: "Removed · Undo", and problems you should know about ----------
+
+let toastTimer;
+function toast(text, { action, error = false, ms = 6000 } = {}) {
+  $('.toast')?.remove();
+  clearTimeout(toastTimer);
+  const box = el('div', { class: `toast${error ? ' error' : ''}`, role: error ? 'alert' : 'status' },
+    el('span', {}, text),
+    action && el('button', { class: 'quiet small', onclick: async () => { box.remove(); await action.run(); } }, action.label),
+    el('button', { class: 'quiet round', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => box.remove() }, icon('x', 14)));
+  document.body.append(box);
+  toastTimer = setTimeout(() => box.remove(), ms);
+}
+
+// Removes items from a list with `change`, then offers to put them back.
+async function withUndo(key, change, message, after) {
+  let before = [];
+  const next = await update(key, (list) => { before = structuredClone(list); return change(list); });
+  const kept = new Set(next.map((x) => x.id));
+  const gone = before.map((item, index) => ({ item, index })).filter(({ item }) => !kept.has(item.id));
+  if (!gone.length) return;
+  toast(message(gone.length, gone[0].item), {
+    action: {
+      label: 'Undo',
+      run: async () => {
+        await update(key, (list) => {
+          for (const { item, index } of gone) if (!list.some((x) => x.id === item.id)) list.splice(Math.min(index, list.length), 0, item);
+          if (key === 'snoozed') list.sort((a, b) => a.wakeAt - b.wakeAt);
+        });
+        after?.();
+      },
+    },
+  });
+  after?.();
+}
+const short = (s, n = 40) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+
+// Anything that goes wrong without being handled (most likely: storage full).
+window.addEventListener('unhandledrejection', (e) => {
+  const msg = String(e.reason?.message || e.reason || '');
+  console.error(e.reason);
+  toast(/quota/i.test(msg)
+    ? 'Homebase’s storage is full, so that change wasn’t saved. Back up to a file, then clear out old saved pages or windows.'
+    : `Something went wrong: ${short(msg, 120)}`, { error: true, ms: 12000 });
+});
+
 // ---------- Clock, date, greeting ----------
 
 function renderClock() {
@@ -131,6 +177,16 @@ async function runRestore(mode) {
   renderSceneMenu();
 }
 
+// Off by default: then site icons come only from Chrome's own store.
+async function googleIconsOption() {
+  const on = await get('googleIcons');
+  return el('button', {
+    role: 'menuitemcheckbox', 'aria-checked': String(on),
+    title: 'Icons for sites Chrome has no icon for come from Google, which then sees those sites’ addresses. When off, they show as a colored letter.',
+    onclick: async () => { await set('googleIcons', !on); renderSceneMenu(); }, // icons redraw via the googleIcons renderer
+  }, icon('globe', 17), 'Get missing icons from Google', on && el('span', { class: 'tick' }, icon('check', 15)));
+}
+
 async function dataSection() {
   const box = el('div', { class: 'wx data' }, el('div', { class: 'menu-section' }, 'Your data'));
   if (restoreState?.error) {
@@ -155,6 +211,7 @@ async function dataSection() {
     restoreDone && el('div', { class: 'wx-text' }, restoreDone),
     el('button', { onclick: downloadBackup }, icon('download', 17), 'Back up to a file'),
     el('button', { onclick: () => fileInput.click() }, icon('upload', 17), 'Restore from a file…'),
+    await googleIconsOption(),
     undo && el('button', {
       title: `Put back what you had before the restore on ${new Date(undo.at).toLocaleString()}`,
       onclick: async () => {
@@ -317,6 +374,7 @@ $('#zen-btn').addEventListener('click', toggleZen);
 
 let editing = false;
 let dragId = null;
+let refocusLink = null; // keep focus on a link moved with the arrow keys
 
 async function renderDock() {
   const links = await get('quickLinks');
@@ -332,10 +390,25 @@ async function renderDock() {
       el('span', { class: 'dock-label' }, l.title || hostOf(l.url)),
       editing && el('button', {
         class: 'remove', title: `Remove ${l.title}`, 'aria-label': `Remove ${l.title}`,
-        onclick: (e) => { e.preventDefault(); update('quickLinks', (ls) => ls.filter((x) => x.id !== l.id)); },
+        onclick: (e) => { e.preventDefault(); withUndo('quickLinks', (ls) => ls.filter((x) => x.id !== l.id), () => `Removed ${l.title}`); },
       }, icon('x', 12)));
+    item.dataset.id = l.id;
 
     if (editing) {
+      // Keyboard alternative to dragging: arrow keys move the focused link.
+      item.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        const step = e.key === 'ArrowLeft' ? -1 : 1;
+        refocusLink = l.id;
+        update('quickLinks', (ls) => {
+          const i = ls.findIndex((x) => x.id === l.id);
+          const j = i + step;
+          if (i < 0 || j < 0 || j >= ls.length) return ls;
+          [ls[i], ls[j]] = [ls[j], ls[i]];
+          return ls;
+        });
+      });
       item.addEventListener('dragstart', (e) => { dragId = l.id; item.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
       item.addEventListener('dragend', () => { dragId = null; renderDock(); });
       item.addEventListener('dragover', (e) => {
@@ -369,6 +442,7 @@ async function renderDock() {
     el('span', { class: 'dock-label' }, editing ? 'Done' : 'Edit'));
 
   dock.replaceChildren(...items, addTile, links.length ? editTile : null);
+  if (refocusLink) { dock.querySelector(`[data-id="${refocusLink}"]`)?.focus(); refocusLink = null; }
 }
 
 function openLinkForm() {
@@ -412,7 +486,7 @@ async function renderTodos() {
       }, icon('check', 13)),
       el('span', { class: 'grow title' }, t.text),
       el('span', { class: 'row-actions' },
-        iconBtn('trash', 'Delete task', () => save((ts) => ts.filter((x) => x.id !== t.id)))))));
+        iconBtn('trash', 'Delete task', () => withUndo('todos', (ts) => ts.filter((x) => x.id !== t.id), () => `Deleted “${short(t.text)}”`))))));
   const open = todos.filter((t) => !t.done).length;
   $('#todo-count').textContent = todos.length ? (open ? `${open} to go` : 'All done') : '';
   $('#todo-clear').hidden = !todos.some((t) => t.done);
@@ -426,7 +500,7 @@ $('#todo-form').addEventListener('submit', async (e) => {
   await update('todos', (ts) => [...ts, { id: uid(), text, done: false }]);
   e.target.reset();
 });
-$('#todo-clear').addEventListener('click', () => update('todos', (ts) => ts.filter((t) => !t.done)));
+$('#todo-clear').addEventListener('click', () => withUndo('todos', (ts) => ts.filter((t) => !t.done), (n) => `Cleared ${plural(n, 'finished task')}`));
 
 // ---------- Notes ----------
 
@@ -527,7 +601,7 @@ async function renderSessions() {
       el('span', { class: 'row-actions' },
         iconBtn('open', 'Open all in a new window', () => restoreSession(s)),
         iconBtn('trash', 'Delete session', () => {
-          if (confirm(`Delete the session “${s.name}”?`)) update('sessions', (l) => l.filter((x) => x.id !== s.id));
+          withUndo('sessions', (l) => l.filter((x) => x.id !== s.id), () => `Deleted “${short(s.name)}”`);
         })))));
   if (!sessions.length) box.append(empty('Nothing saved yet.', 'Save a window of tabs, close it, and bring it all back later.'));
 }
@@ -545,7 +619,7 @@ async function renderReadLater() {
         i.note && el('div', { class: 'note-line' }, i.note),
         el('div', { class: 'sub' }, `${hostOf(i.url)} · ${timeAgo(i.added)}`)),
       el('span', { class: 'row-actions' },
-        iconBtn('check', 'Done, remove from the list', () => update('readLater', (l) => l.filter((x) => x.id !== i.id)))))));
+        iconBtn('check', 'Done, remove from the list', () => withUndo('readLater', (l) => l.filter((x) => x.id !== i.id), () => `Removed “${short(i.title)}” from Read later`))))));
   $('#rl-count').textContent = items.length ? plural(items.length, 'page') : '';
   if (!items.length) box.append(empty('Your reading list is empty.', 'Save pages from the toolbar button, the right-click menu, or Alt+Shift+S.'));
 }
@@ -568,7 +642,7 @@ async function renderSnoozed() {
         el('div', { class: 'sub' }, el('span', { class: 'wake' }, fmtWake(i.wakeAt)), ` · ${hostOf(i.url)}`)),
       el('span', { class: 'row-actions' },
         iconBtn('open', 'Open it now', () => wakeNow(i)),
-        iconBtn('x', 'Cancel: forget this tab', () => removeSnoozed(i.id))))));
+        iconBtn('x', 'Cancel: forget this tab', () => withUndo('snoozed', (l) => l.filter((x) => x.id !== i.id), () => `Forgot “${short(i.title)}”`))))));
   $('#snooze-count').textContent = items.length ? plural(items.length, 'tab') : '';
   if (!items.length) box.append(empty('Nothing snoozed.', 'Done with a tab for now? Click the Homebase button and pick Snooze, or right-click the page. It closes and comes back when you choose.'));
 }
@@ -759,8 +833,8 @@ async function saveGoal(form) {
 }
 
 async function removeGoal(id) {
-  await update('timeGoals', (goals) => goals.filter((g) => g.id !== id));
-  chrome.runtime.sendMessage({ type: 'checkGoals' });
+  await withUndo('timeGoals', (goals) => goals.filter((g) => g.id !== id), (_n, g) => `Removed the limit for ${g.domain}`,
+    () => chrome.runtime.sendMessage({ type: 'checkGoals' }));
 }
 
 async function renderGoals(stats) {
@@ -931,6 +1005,7 @@ const renderers = {
   sceneMode: renderSceneMode,
   weatherSettings: renderWeather,
   weather: renderWeather,
+  googleIcons: () => { renderDock(); renderReadLater(); renderSessions(); renderSnoozed(); renderSites(); renderTime(); },
 };
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -956,5 +1031,5 @@ renderClock();
 })();
 renderTabStats();
 await migrate().catch(console.error); // usually already done by the background; this is just in case
-Object.entries(renderers).forEach(([key, r]) => key !== 'sceneMode' && key !== 'weather' && r());
+Object.entries(renderers).forEach(([key, r]) => !['sceneMode', 'weather', 'googleIcons'].includes(key) && r());
 updateWeather();

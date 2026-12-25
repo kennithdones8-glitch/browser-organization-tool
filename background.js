@@ -216,9 +216,11 @@ async function flush(nextDomain) {
 async function refreshTracking() {
   let domain = null;
   const state = await chrome.idle.queryState(60);
-  if (state === 'active') {
+  // "Idle" means no keyboard or mouse for a minute. A video or call playing
+  // in the tab in front still counts as time on that site; a locked screen never does.
+  if (state !== 'locked') {
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    if (tab && isWebUrl(tab.url)) {
+    if (tab && isWebUrl(tab.url) && (state === 'active' || tab.audible)) {
       const win = await chrome.windows.get(tab.windowId);
       if (win.focused) domain = hostOf(tab.url);
     }
@@ -228,6 +230,6 @@ async function refreshTracking() {
 
 const track = () => { serial(refreshTracking); serial(checkGoals); };
 chrome.tabs.onActivated.addListener(track);
-chrome.tabs.onUpdated.addListener((_id, change, tab) => { if (change.url && tab.active) track(); });
+chrome.tabs.onUpdated.addListener((_id, change, tab) => { if ((change.url || 'audible' in change) && tab.active) track(); });
 chrome.windows.onFocusChanged.addListener(track);
 chrome.idle.onStateChanged.addListener(track);

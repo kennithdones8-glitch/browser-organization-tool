@@ -19,7 +19,7 @@
   --ink: #fbf2e8;
   --ink-soft: rgba(251, 242, 232, 0.78);
   --muted: rgba(251, 242, 232, 0.58);
-  --faint: rgba(251, 242, 232, 0.36);
+  --faint: rgba(251, 242, 232, 0.5); /* 0.36 was too dim to read (about 3:1) */
   --line: rgba(255, 228, 205, 0.13);
   --line-strong: rgba(255, 228, 205, 0.22);
   --hover: rgba(255, 228, 205, 0.08);

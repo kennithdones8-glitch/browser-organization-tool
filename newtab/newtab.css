@@ -282,6 +282,16 @@ kbd {
 }
 .dock-item:hover .dock-tile { transform: translateY(-4px); background: rgba(40, 22, 46, 0.6); border-color: var(--line-strong); }
 .dock-item:hover .dock-label { color: var(--ink); }
+/* Against a bright sky a glow isn't enough to read the labels: give them a soft dark pill. */
+:root:not([data-phase="night"]):not([data-phase="dusk"]) .dock-label {
+  color: var(--ink);
+  background: rgba(22, 12, 30, 0.5);
+  padding: 1px 8px;
+  border-radius: 999px;
+  text-shadow: none;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
 .dock-item.ghost-tile .dock-tile {
   background: rgba(26, 12, 32, 0.45);
   border: 1px dashed rgba(255, 228, 205, 0.28);
@@ -292,9 +302,9 @@ kbd {
 .dock .remove {
   position: absolute;
   top: -2px;
-  right: 8px;
-  width: 22px;
-  height: 22px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border-radius: 50%;
   background: #2a1530;
@@ -362,6 +372,14 @@ body.zen .panels { opacity: 0; transform: translateY(30px); pointer-events: none
   background: rgba(255, 170, 100, 0.12); border: 1px solid rgba(255, 170, 100, 0.35); font-size: 13px; }
 .notes-conflict span { flex: 1 1 100%; }
 .notes-conflict button:first-of-type { margin-left: auto; }
+
+/* Short messages at the bottom: "Removed · Undo", or a problem saving. */
+.toast { position: fixed; left: 50%; bottom: 28px; z-index: 60; transform: translateX(-50%); display: flex; align-items: center; gap: 14px;
+  max-width: min(560px, calc(100vw - 32px)); padding: 10px 10px 10px 18px; border-radius: 14px; background: var(--glass-strong);
+  border: 1px solid var(--line); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35); font-size: 14px; animation: rise 0.18s var(--ease); }
+.toast.error { border-color: rgba(255, 140, 110, 0.5); }
+.toast button { flex: none; }
+.dock-item:focus-visible .dock-tile { outline: 2px solid var(--amber); outline-offset: 3px; }
 
 @media (max-width: 1100px) {
   .panels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -457,17 +475,20 @@ a.title:hover { color: #ffe0c2; }
 
 /* To-do */
 .check {
-  width: 20px;
-  height: 20px;
+  /* Looks 20px, but the clickable area is 24px (the transparent border). */
+  width: 24px;
+  height: 24px;
   padding: 0;
   border-radius: 50%;
-  border: 1.5px solid rgba(255, 228, 205, 0.4);
+  border: 2px solid transparent;
   background: none;
+  background-clip: padding-box;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 228, 205, 0.4);
   color: var(--accent-ink);
   flex: none;
 }
 .check .icon { opacity: 0; transform: scale(0.5); transition: 0.2s var(--ease); }
-.todo.done .check { background: var(--sunset); border-color: transparent; }
+.todo.done .check { background: var(--sunset); background-clip: padding-box; box-shadow: none; }
 .todo.done .check .icon { opacity: 1; transform: none; }
 .todo .title { transition: color 0.2s; }
 .todo.done .title { color: var(--faint); text-decoration: line-through; text-decoration-color: rgba(255, 228, 205, 0.3); }
@@ -552,7 +573,7 @@ a.title:hover { color: #ffe0c2; }
   border: 1px solid var(--line);
   font-size: 12.5px;
 }
-.chip button { width: 20px; height: 20px; padding: 0; border: none; background: none; color: var(--muted); }
+.chip button { width: 24px; height: 24px; padding: 0; border: none; background: none; color: var(--muted); }
 .chip button:hover { color: var(--ink); background: var(--hover); }
 
 /* Time today */
@@ -591,8 +612,8 @@ a.title:hover { color: #ffe0c2; }
 .goal-form .goal-check input { accent-color: #ff8a6b; width: 15px; height: 15px; padding: 0; margin: 0; flex: none; }
 .goal-form-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .bars .dur { display: inline-flex; align-items: center; gap: 4px; }
-.set-limit { width: 22px; height: 22px; padding: 0; border: none; background: none; color: var(--faint); opacity: 0; transition: opacity 0.15s; }
-.bars li:hover .set-limit, .set-limit:focus-visible { opacity: 1; }
+.set-limit { width: 24px; height: 24px; padding: 0; border: none; background: none; color: var(--faint); opacity: 0; transition: opacity 0.15s; }
+.bars li:hover .set-limit, .bars li:focus-within .set-limit { opacity: 1; }
 .set-limit:hover { color: var(--amber); }
 .time-head { margin: -2px 0 14px; }
 .time-total.big { font-size: 34px; line-height: 1; display: block; }
@@ -624,4 +645,10 @@ a.title:hover { color: #ffe0c2; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* Touch screens have no hover, so the hover-only buttons are always shown.
+   (Last in the file so it wins over the rules that hide them.) */
+@media (hover: none) {
+  .row-actions, .goal-actions, .set-limit { opacity: 1; }
 }
