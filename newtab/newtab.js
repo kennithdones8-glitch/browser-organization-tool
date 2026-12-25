@@ -1,7 +1,7 @@
 // The new-tab dashboard. Each panel has a render function that reads from
 // storage and redraws itself. When storage changes (from this page, the popup,
 // or another tab), the matching panel redraws automatically.
-import { get, set, update, uid, hostOf, todayKey, normalizeSite, el, timeAgo, fmtDuration } from '../lib/store.js';
+import { get, set, update, withLock, uid, hostOf, todayKey, normalizeSite, el, timeAgo, fmtDuration } from '../lib/store.js';
 import { findDuplicates, closeDuplicates, saveWindowSession, restoreSession, groupBySite } from '../lib/tabs.js';
 import { startFocus, stopFocus, setBlockedSites } from '../lib/focus.js';
 import { icon, hydrateIcons, siteIcon } from '../lib/ui.js';
@@ -9,6 +9,8 @@ import { mountScene } from '../lib/scene.js';
 import { MODES, rgba } from '../lib/sky-time.js';
 import { fmtWake, removeSnoozed } from '../lib/snooze.js';
 import { goalStatus } from '../lib/goals.js';
+import { migrate, getSnapshot, restoreSnapshot } from '../lib/migrate.js';
+import { exportData, backupFileName, parseBackup, summarize, importData } from '../lib/backup.js';
 import { refreshWeather, sceneWeather, loadSceneWeather, searchPlaces, fmtTemp, defaultUnits, WEATHER_ICON } from '../lib/weather.js';
 
 const $ = (s) => document.querySelector(s);
@@ -87,7 +89,84 @@ async function renderSceneMenu() {
     await weatherSection(),
     el('hr'),
     await startupOption(),
+    el('hr'),
+    await dataSection(),
     versionLine());
+}
+
+// ---------- Your data: back up to a file, restore from one ----------
+
+let restoreState = null; // {backup, lines} while you look at what a file holds, or {error}
+let restoreDone = '';
+
+const fileInput = el('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const backup = parseBackup(await file.text());
+    const current = await chrome.storage.local.get(null);
+    restoreState = { backup, lines: summarize(backup.data, current) };
+  } catch (err) {
+    restoreState = { error: err.message };
+  }
+  restoreDone = '';
+  openSceneMenu();
+} });
+document.body.append(fileInput);
+
+async function downloadBackup() {
+  const blob = new Blob([JSON.stringify(await exportData(), null, 2)], { type: 'application/json' });
+  const a = el('a', { href: URL.createObjectURL(blob), download: backupFileName() });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+async function runRestore(mode) {
+  if (mode === 'replace' && !confirm('Replace everything in Homebase with this backup?\n\nYour current data is kept, so you can undo this from the same menu.')) return;
+  const { backup } = restoreState;
+  restoreState = null;
+  await importData(backup, mode);
+  restoreDone = mode === 'replace' ? 'Restored. Homebase now matches the backup.' : 'Merged. New items from the backup were added.';
+  renderSceneMenu();
+}
+
+async function dataSection() {
+  const box = el('div', { class: 'wx data' }, el('div', { class: 'menu-section' }, 'Your data'));
+  if (restoreState?.error) {
+    box.append(el('div', { class: 'wx-text wx-error' }, restoreState.error),
+      el('button', { onclick: () => { restoreState = null; renderSceneMenu(); } }, icon('x', 17), 'Close'));
+    return box;
+  }
+  if (restoreState) {
+    const { backup, lines } = restoreState;
+    const when = backup.exportedAt ? new Date(backup.exportedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'an unknown date';
+    box.append(
+      el('div', { class: 'wx-text' }, `Backup from ${when}:`),
+      el('ul', { class: 'restore-list' }, ...(lines.length ? lines.map((l) => el('li', {}, l.text, l.added ? el('small', {}, l.key === 'notes' ? ' · added below yours' : ` · ${l.added} new`) : '')) : [el('li', {}, 'No lists or notes, just settings.')])),
+      el('div', { class: 'restore-actions' },
+        el('button', { class: 'primary small', title: 'Add what’s new in the backup and keep everything you have', onclick: () => runRestore('merge') }, 'Merge'),
+        el('button', { class: 'quiet small', title: 'Make Homebase exactly what the backup holds', onclick: () => runRestore('replace') }, 'Replace'),
+        el('button', { class: 'quiet small', onclick: () => { restoreState = null; renderSceneMenu(); } }, 'Cancel')));
+    return box;
+  }
+  const undo = await getSnapshot('pre-import');
+  box.append(...[
+    restoreDone && el('div', { class: 'wx-text' }, restoreDone),
+    el('button', { onclick: downloadBackup }, icon('download', 17), 'Back up to a file'),
+    el('button', { onclick: () => fileInput.click() }, icon('upload', 17), 'Restore from a file…'),
+    undo && el('button', {
+      title: `Put back what you had before the restore on ${new Date(undo.at).toLocaleString()}`,
+      onclick: async () => {
+        if (!confirm('Undo the last restore? Homebase goes back to how it was just before it.')) return;
+        await restoreSnapshot('pre-import');
+        await chrome.storage.local.remove('backup:pre-import');
+        await chrome.runtime.sendMessage({ type: 'reconcile' }).catch(() => {});
+        restoreDone = 'Undone. Your data is back to how it was.';
+        renderSceneMenu();
+      },
+    }, icon('undo', 17), 'Undo last restore')].filter(Boolean));
+  return box;
 }
 
 // Open the dashboard every time Chrome starts (on by default).
@@ -196,13 +275,12 @@ function closeSceneMenu() {
   $('#scene-menu').hidden = true;
   $('#scene-btn').setAttribute('aria-expanded', 'false');
 }
-$('#scene-btn').addEventListener('click', async () => {
-  const menu = $('#scene-menu');
-  if (!menu.hidden) return closeSceneMenu();
+async function openSceneMenu() {
   await renderSceneMenu();
-  menu.hidden = false;
+  $('#scene-menu').hidden = false;
   $('#scene-btn').setAttribute('aria-expanded', 'true');
-});
+}
+$('#scene-btn').addEventListener('click', () => ($('#scene-menu').hidden ? openSceneMenu() : closeSceneMenu()));
 document.addEventListener('mousedown', (e) => {
   if (!$('#scene-menu').hidden && !e.target.closest('.scene-picker')) closeSceneMenu();
 });
@@ -352,16 +430,61 @@ $('#todo-clear').addEventListener('click', () => update('todos', (ts) => ts.filt
 
 // ---------- Notes ----------
 
+// Notes can be open in several tabs. `synced` is the text this tab last loaded
+// or saved. If the stored notes change to something else while you have
+// unsaved typing here, you choose which version to keep, instead of one tab
+// quietly overwriting the other.
 const notesEl = $('#notes');
+const notesStatus = $('#notes-status');
+let synced = null;
+let conflict = null; // the other tab's text, while you decide
+
 const saveNotes = debounce(async () => {
-  await set('notes', notesEl.value);
-  $('#notes-status').textContent = 'Saved';
-  setTimeout(() => ($('#notes-status').textContent = ''), 1400);
+  const mine = notesEl.value;
+  const ok = await withLock('notes', async () => {
+    const stored = await get('notes');
+    if (synced !== null && stored !== synced && stored !== mine) { showConflict(stored); return false; }
+    await set('notes', mine);
+    synced = mine;
+    return true;
+  });
+  if (!ok) return;
+  notesStatus.textContent = 'Saved';
+  setTimeout(() => { if (notesStatus.textContent === 'Saved') notesStatus.textContent = ''; }, 1400);
 }, 400);
-notesEl.addEventListener('input', () => { $('#notes-status').textContent = 'Saving…'; saveNotes(); });
+notesEl.addEventListener('input', () => { if (!conflict) { notesStatus.textContent = 'Saving…'; saveNotes(); } });
+
+function showConflict(theirs) {
+  conflict = theirs;
+  notesStatus.textContent = '';
+  let bar = $('#notes-conflict');
+  if (!bar) {
+    bar = el('div', { id: 'notes-conflict', class: 'notes-conflict', role: 'alert' });
+    notesEl.after(bar);
+  }
+  bar.replaceChildren(
+    el('span', {}, 'These notes were changed in another tab.'),
+    el('button', { class: 'quiet small', onclick: () => resolveConflict('theirs') }, 'Load theirs'),
+    el('button', { class: 'primary small', onclick: () => resolveConflict('mine') }, 'Keep mine'));
+}
+
+async function resolveConflict(choice) {
+  if (choice === 'theirs') {
+    notesEl.value = await get('notes');
+    synced = notesEl.value;
+  } else {
+    await withLock('notes', async () => { await set('notes', notesEl.value); synced = notesEl.value; });
+  }
+  conflict = null;
+  $('#notes-conflict')?.remove();
+}
 
 async function renderNotes() {
-  if (document.activeElement !== notesEl) notesEl.value = await get('notes');
+  const stored = await get('notes');
+  if (stored === synced || stored === notesEl.value) { synced = stored; return; }
+  const unsaved = synced !== null && notesEl.value !== synced;
+  if (unsaved) showConflict(stored); // you have typing here that the other tab didn't see
+  else { notesEl.value = stored; synced = stored; }
 }
 
 // ---------- Tabs and sessions ----------
@@ -609,8 +732,15 @@ const fmtLimit = (m) => (m < 60 ? `${m} min` : m === 60 ? '1 hour' : `${m / 60} 
 
 function editGoal(goal) {
   goalEditing = goal;
+  goalDraft = null;
   renderTime();
 }
+
+// What you've typed in the limit form so far. The Time panel redraws whenever
+// your browsing time updates (every tab switch, and each minute), so the form
+// is rebuilt from this instead of starting over.
+let goalDraft = null;
+const keepDraft = (form) => { goalDraft = { domain: form.site.value, minutes: Number(form.minutes.value), block: form.block.checked }; };
 
 async function saveGoal(form) {
   const domain = normalizeSite(form.site.value);
@@ -624,6 +754,7 @@ async function saveGoal(form) {
     return goals;
   });
   goalEditing = null;
+  goalDraft = null;
   chrome.runtime.sendMessage({ type: 'checkGoals' }); // apply right away (blocks now if you're already past it)
 }
 
@@ -646,13 +777,17 @@ async function renderGoals(stats) {
       el('div', { class: 'track' }, el('div', { class: 'fill', style: `width:${Math.min(100, Math.max(2, (used / limit) * 100))}%` }))));
 
   let form = null;
+  let hadFocus = null;
   if (goalEditing) {
-    const g = goalEditing;
+    const g = { ...goalEditing, ...goalDraft };
+    const old = box.querySelector('.goal-form');
+    if (old?.contains(document.activeElement)) hadFocus = document.activeElement.name;
     const minutes = g.minutes || 60;
     const choices = LIMIT_CHOICES.includes(minutes) ? LIMIT_CHOICES : [...LIMIT_CHOICES, minutes].sort((a, b) => a - b);
     const today = Object.keys(stats[todayKey()] || {});
-    form = el('form', { class: 'goal-form', onsubmit: (e) => { e.preventDefault(); saveGoal(e.target); } },
-      el('div', { class: 'goal-form-title' }, g.id ? 'Change daily limit' : 'Set a daily limit'),
+    form = el('form', { class: 'goal-form', onsubmit: (e) => { e.preventDefault(); saveGoal(e.target); },
+      oninput: (e) => keepDraft(e.currentTarget), onchange: (e) => keepDraft(e.currentTarget) },
+      el('div', { class: 'goal-form-title' }, goalEditing.id ? 'Change daily limit' : 'Set a daily limit'),
       el('div', { class: 'goal-fields' },
         el('input', { name: 'site', placeholder: 'Site, e.g. youtube.com', value: g.domain || '', list: 'goal-sites', required: true, 'aria-label': 'Site' }),
         el('select', { name: 'minutes', 'aria-label': 'Daily limit' },
@@ -668,7 +803,11 @@ async function renderGoals(stats) {
     (rows.length || form) ? el('div', { class: 'goals-title' }, 'Daily limits') : '',
     rows.length ? el('ul', { class: 'bars goal-list' }, ...rows) : '',
     form || el('button', { class: 'quiet small add-limit', onclick: () => editGoal({}) }, icon('plus', 14), rows.length ? 'Add a limit' : 'Set a daily limit'));
-  if (form && !goalEditing.domain) form.site.focus();
+  if (form && hadFocus) {
+    const field = form.elements[hadFocus];
+    field.focus();
+    if (field.setSelectionRange && field.type === 'text') field.setSelectionRange(field.value.length, field.value.length);
+  } else if (form && !goalEditing.domain && !goalDraft) form.site.focus();
 }
 
 function drawSiteBars(rows, canLimit = false) {
@@ -816,5 +955,6 @@ renderClock();
   setTimeout(tickClock, 60000 - (Date.now() % 60000) + 50);
 })();
 renderTabStats();
+await migrate().catch(console.error); // usually already done by the background; this is just in case
 Object.entries(renderers).forEach(([key, r]) => key !== 'sceneMode' && key !== 'weather' && r());
 updateWeather();

@@ -82,6 +82,9 @@ body.zen .scrim { opacity: 0.25; }
   top: calc(100% + 10px);
   z-index: 40;
   width: 292px;
+  max-height: calc(100vh - 90px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 8px;
   border-radius: 18px;
   background: var(--glass-strong);
@@ -346,6 +349,20 @@ kbd {
 }
 body.zen .panels { opacity: 0; transform: translateY(30px); pointer-events: none; }
 .col { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+/* Your data: backup and restore (in the scene menu) */
+.scene-menu .restore-list { list-style: none; margin: 4px 0 10px; padding: 0 10px; font-size: 13px; color: var(--ink-soft); }
+.scene-menu .restore-list li { padding: 3px 0; }
+.scene-menu .restore-list small { color: var(--amber); }
+.scene-menu .restore-actions { display: flex; gap: 6px; padding: 0 6px 4px; }
+.scene-menu .restore-actions button { width: auto; justify-content: center; padding: 7px 12px; }
+.scene-menu .restore-actions .primary { background: var(--sunset); color: #2a1a10; }
+
+/* Notes changed in another tab */
+.notes-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; padding: 10px 12px; border-radius: 12px;
+  background: rgba(255, 170, 100, 0.12); border: 1px solid rgba(255, 170, 100, 0.35); font-size: 13px; }
+.notes-conflict span { flex: 1 1 100%; }
+.notes-conflict button:first-of-type { margin-left: auto; }
+
 @media (max-width: 1100px) {
   .panels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .col:last-child { grid-column: 1 / -1; flex-direction: row; }

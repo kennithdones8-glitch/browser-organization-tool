@@ -1,23 +1,27 @@
 // Background service worker. Chrome starts it when an event happens and
 // puts it to sleep when idle, so all state is kept in storage, not variables.
-import { get, set, uid, hostOf, isWebUrl, todayKey, addReadLater, DEFAULT_LINKS } from './lib/store.js';
-import { stopFocus } from './lib/focus.js';
+import { get, update, uid, hostOf, isWebUrl, todayKey, addReadLater, DEFAULT_LINKS } from './lib/store.js';
+import { stopFocus, reconcileFocus } from './lib/focus.js';
+import { migrate } from './lib/migrate.js';
 import { refreshWeather } from './lib/weather.js';
 import { checkGoals } from './lib/goals.js';
 import { wakeTime, snoozeTab, closeTab, wakeDue, PRESET_LABELS } from './lib/snooze.js';
 
 // ---------- Setup ----------
 
+// Right-click items that only make sense on web pages (not chrome:// pages).
+const WEB_PAGES = ['http://*/*', 'https://*/*'];
+
 function setup() {
   chrome.alarms.create('tick', { periodInMinutes: 1 });
   chrome.idle.setDetectionInterval(60);
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: 'save-page', title: 'Save page to Read later', contexts: ['page'] });
-    chrome.contextMenus.create({ id: 'save-link', title: 'Save link to Read later', contexts: ['link'] });
-    chrome.contextMenus.create({ id: 'snooze', title: 'Snooze this tab', contexts: ['page'] });
+    chrome.contextMenus.create({ id: 'save-page', title: 'Save page to Read later', contexts: ['page'], documentUrlPatterns: WEB_PAGES });
+    chrome.contextMenus.create({ id: 'save-link', title: 'Save link to Read later', contexts: ['link'], targetUrlPatterns: WEB_PAGES });
+    chrome.contextMenus.create({ id: 'snooze', title: 'Snooze this tab', contexts: ['page'], documentUrlPatterns: WEB_PAGES });
     for (const key of ['hour', 'later', 'tomorrow', 'weekend', 'week']) {
       const title = key === 'later' ? 'In 3 hours' : key === 'tomorrow' ? 'Tomorrow morning' : PRESET_LABELS[key];
-      chrome.contextMenus.create({ id: `snooze:${key}`, parentId: 'snooze', title, contexts: ['page'] });
+      chrome.contextMenus.create({ id: `snooze:${key}`, parentId: 'snooze', title, contexts: ['page'], documentUrlPatterns: WEB_PAGES });
     }
   });
 }
@@ -26,22 +30,26 @@ function setup() {
 async function seedLinks() {
   const { linksSeeded } = await chrome.storage.local.get('linksSeeded');
   if (linksSeeded) return;
-  const links = await get('quickLinks');
-  const have = new Set(links.map((l) => hostOf(l.url)));
-  const missing = DEFAULT_LINKS.filter((d) => !have.has(hostOf(d.url))).map((d) => ({ ...d, id: uid() }));
-  await chrome.storage.local.set({ quickLinks: [...links, ...missing], linksSeeded: true });
+  await update('quickLinks', (links) => {
+    const have = new Set(links.map((l) => hostOf(l.url)));
+    return [...links, ...DEFAULT_LINKS.filter((d) => !have.has(hostOf(d.url))).map((d) => ({ ...d, id: uid() }))];
+  });
+  await chrome.storage.local.set({ linksSeeded: true });
 }
 
-chrome.runtime.onInstalled.addListener(() => {
+// Upgrade stored data first (see lib/migrate.js), then put Chrome's block
+// rules and timers back in line with it. Runs every time the worker wakes.
+const ready = migrate().catch(console.error).then(() => serial(reconcileFocus));
+
+chrome.runtime.onInstalled.addListener(async () => {
   setup();
+  await ready;
   seedLinks();
 });
-chrome.runtime.onStartup.addListener(async () => {
+chrome.runtime.onStartup.addListener(() => {
   setup();
   checkLaunch();
   serial(wakeSnoozed); // anything that came due while Chrome was closed
-  const focus = await get('focus');
-  if (focus.active && focus.endsAt <= Date.now()) await stopFocus();
 });
 
 // ---------- Open the dashboard every time Chrome opens ----------
@@ -123,6 +131,7 @@ chrome.commands.onCommand.addListener(async (command) => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'focusEnd') stopFocus();
   if (alarm.name === 'tick') {
+    serial(reconcileFocus); // ends a focus session even if Chrome dropped its timer
     serial(refreshTracking);
     serial(checkGoals);
     serial(wakeSnoozed);
@@ -136,6 +145,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 // disappears mid-way. `delay` lets it show "Snoozed ✓" first.
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg?.type === 'checkGoals') { serial(checkGoals).then(() => reply(true)); return true; }
+  if (msg?.type === 'reconcile') { serial(reconcileFocus); serial(checkGoals).then(() => reply(true)); return true; }
   if (msg?.type !== 'snooze') return;
   (async () => {
     const tab = await chrome.tabs.get(msg.tabId);
@@ -192,12 +202,12 @@ async function flush(nextDomain) {
   if (track?.domain) {
     const delta = Math.min(now - track.start, MAX_SLICE);
     if (delta > 1000) {
-      const stats = await get('timeStats');
-      const day = (stats[todayKey()] ??= {});
-      day[track.domain] = (day[track.domain] || 0) + delta;
-      const days = Object.keys(stats).sort();
-      while (days.length > 14) delete stats[days.shift()]; // keep two weeks
-      await set('timeStats', stats);
+      await update('timeStats', (stats) => {
+        const day = (stats[todayKey()] ??= {});
+        day[track.domain] = (day[track.domain] || 0) + delta;
+        const days = Object.keys(stats).sort();
+        while (days.length > 14) delete stats[days.shift()]; // keep two weeks
+      });
     }
   }
   await chrome.storage.session.set({ track: nextDomain ? { domain: nextDomain, start: now } : null });

@@ -11,6 +11,9 @@ hydrateIcons();
 
 const site = new URLSearchParams(location.search).get('site') || 'This site';
 const dashboard = () => { location.href = chrome.runtime.getURL('newtab/newtab.html'); };
+// The page you were heading to comes last in the address, after "&from=".
+const raw = location.href.split('&from=')[1] || '';
+const from = /^https?:\/\//.test(raw) ? raw : `https://${site}`;
 $('#headline').replaceChildren(el('em', {}, site), document.createElement('br'), 'can wait.');
 
 $('#back').addEventListener('click', dashboard);
@@ -27,7 +30,7 @@ function showDone() {
   $('#countdown').textContent = '';
   $('#bar').hidden = true;
   $('#actions').replaceChildren(
-    el('a', { class: 'primary', href: `https://${site}` }, `Continue to ${site}`),
+    el('a', { class: 'primary', href: from }, raw ? 'Back to your page' : `Continue to ${site}`),
     el('button', { class: 'quiet', onclick: dashboard }, 'Dashboard'));
 }
 
@@ -35,9 +38,6 @@ function showDone() {
 if (new URLSearchParams(location.search).get('reason') === 'limit') {
   const [goals, extraAll] = await Promise.all([get('timeGoals'), get('goalExtra')]);
   const goal = goals.find((g) => g.domain === site);
-  // The page you were heading to comes last in the address, after "&from=".
-  const raw = location.href.split('&from=')[1] || '';
-  const from = /^https?:\/\//.test(raw) ? raw : `https://${site}`;
   const limit = goal ? limitMs(goal, extraAll[todayKey()]) : 0;
   document.title = 'Daily limit';
   $('#tag').querySelector('span').textContent = 'Daily limit';

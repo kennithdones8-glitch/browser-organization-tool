@@ -20,7 +20,8 @@ More screenshots are in [`docs/screenshots`](docs/screenshots).
 | **Time report** | The Time panel switches between **Today** and **Week**. Week shows your total, a daily average, how it compares with last week, a bar for each day (hover for that day's total and top site), and your top sites for the week. |
 | **Daily limits** | Set a daily limit for any site (hover a site in the Time panel and click the target icon, or *Set a daily limit*). You see progress against it, get a notification when 10 minutes are left and another when time's up. Tick *Block it when I reach the limit* and the site shows a "done for today" page until midnight. In a pinch, *10 more minutes* takes you straight back to the page you were on. |
 | **Opens with Chrome** | Every time you start Chrome, Homebase opens as the first tab, in front, after Chrome restores your old tabs (so you never get a duplicate). Also works when Chrome stays running in the background after you close every window (Windows background apps, Edge startup boost, Mac): the next window you open gets the dashboard. Turn it off in the scene menu: *Open when Chrome starts*. |
-| **Focus** | 25/50/90-minute (or custom) timer that blocks the sites you choose until it ends |
+| **Focus** | 25/50/90-minute (or custom) timer that blocks the sites you choose until it ends. When it's over, a blocked tab offers *Back to your page*. |
+| **Your data** | In the scene menu (sun/moon button): *Back up to a file* saves everything to a `.json` file. *Restore from a file* shows what the file holds, then **Merge** (adds what's new and keeps everything you have) or **Replace** (makes Homebase exactly what the file holds). Either way your current data is kept first, so *Undo last restore* puts it back. Use it before reinstalling, or to move to another computer. |
 | **Time today** | How long you spent on each site today (stops counting when you're away from the computer) |
 
 Shortcuts: **Alt+Shift+H** opens the popup, **Alt+Shift+S** saves the current page. On the dashboard: **/** jumps to search, **Z** hides the panels so you can enjoy the view (or click the mountain icon, top right).
@@ -43,7 +44,8 @@ To update: get the new code (`git pull`, or download the ZIP again into the same
 - **Read and change data on all websites**: needed so focus mode can redirect blocked sites to the "can wait" page. The extension doesn't read page contents.
 - **Tabs, tab groups, bookmarks, search**: for the tab tools and the dashboard search.
 - **Storage, alarms, idle**: saving your data, the focus timer, and pausing time tracking when you're away.
-- **Notifications**: the "your snoozed tab is back" message.
+- **Notifications**: the "your snoozed tab is back" message, and daily-limit alerts.
+- **Favicon**: requested, but not used yet. Site icons currently come from Google's icon service, which means Google sees the address of each site whose icon is shown. A later release switches to Chrome's own local icons.
 
 Everything you save is stored **only on this computer** (`chrome.storage.local`). The one outside request: site icons are loaded from Google's public favicon service, which receives just the site's address (like `https://youtube.com`), never full page URLs or your data. To turn that off, make `faviconUrl` in `lib/store.js` return `''`, and colored letters are shown instead.
 
@@ -75,7 +77,10 @@ Want different colors? Each moment of the day is a palette near the top of `lib/
 manifest.json      The extension's "ID card": name, permissions, which files do what
 docs/screenshots/  Pictures used in this README (not part of the extension)
 background.js      Runs in the background: time tracking, right-click menu, shortcuts, focus timer end
-lib/store.js       Shared helpers: reading/saving data, URL helpers, a small DOM builder
+lib/store.js       Shared helpers: reading/saving data (with a lock, so changes made at the same moment are all kept), URL helpers, a small DOM builder
+lib/migrate.js     Data versions: upgrades stored data when a release needs a new shape, and keeps snapshots
+lib/backup.js      Back up to a file and restore (merge or replace)
+lib/goals.js       Daily limits: progress, alerts, and blocking until midnight
 lib/tabs.js        Duplicates, grouping, saved sessions
 lib/snooze.js      Tab snoozing: the preset times, saving a snoozed tab, reopening it when it's due
 lib/focus.js       Starting/stopping focus mode and the site-blocking rules
@@ -89,6 +94,7 @@ fonts/             Instrument Serif (free, SIL Open Font License, see LICENSE-OF
 newtab/            The dashboard page
 popup/             The small window from the toolbar button
 blocked/           The page you see when a site is blocked
+tests/             Automated tests (see "Testing" below); not part of the extension
 icons/             Toolbar and store icons
 ```
 
@@ -99,11 +105,40 @@ icons/             Toolbar and store icons
 - Snooze a whole window, or repeat a snooze ("every Monday morning")
 - Different limits for weekdays and weekends
 - Tags and folders for Read later
-- Export/import your data as a backup file
+
+## Your data: the fine print
+
+- Everything stays in your browser (`chrome.storage.local`). Nothing is sent anywhere except the weather lookups and site icons described above.
+- Homebase records a data version. When an update needs your data in a new shape, it converts it once and keeps a snapshot of what you had first (the last two are kept).
+- If stored data is ever damaged, Homebase sets it aside (as `quarantine:<name>`) and starts that panel fresh instead of crashing. Nothing is deleted.
+- A backup file contains your lists, notes, settings and two weeks of time history, in plain JSON. Keep it somewhere private.
+
+## Testing
+
+You don't need any of this to use Homebase. It's for checking changes before a release.
+
+The tests need [Node.js](https://nodejs.org) 22 or newer. Install the test tool once:
+
+```bash
+npm install
+```
+
+```bash
+npx playwright install chromium
+```
+
+Then run the unit tests (fast, no browser) and the browser tests (they open Chromium with Homebase loaded, in a throwaway profile, a few minutes in total):
+
+```bash
+npm test
+```
+
+Some things can only be checked in your real browser (a real restart, sleep, notifications). Those are in [`tests/MANUAL.md`](tests/MANUAL.md).
 
 ## Snoozed tabs: the fine print
 
 - Homebase checks once a minute, so a tab can come back up to a minute after its time.
 - If Chrome is closed when a tab is due, it comes back the next time you open Chrome.
+- A tab only leaves the snoozed list once it has actually reopened. If reopening fails, Homebase tries again the next minute (up to 5 times, after which it waits in the list for you).
 - Snoozing the last tab in a window leaves a new tab behind, so the window doesn't close.
 - Only regular web pages can be snoozed (not settings pages or the dashboard itself).

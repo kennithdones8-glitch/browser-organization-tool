@@ -1,0 +1,7 @@
+# Leave development-only files out of downloaded ZIPs (GitHub's "Download ZIP"
+# and `git archive`), so the download is just the extension.
+tests/ export-ignore
+package.json export-ignore
+.gitattributes export-ignore
+.gitignore export-ignore
+docs/ export-ignore
