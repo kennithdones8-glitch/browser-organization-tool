@@ -36,7 +36,7 @@ test('customize: arrows, hide and show, drag, reset with undo, colors', async ()
   const hb = await launch();
   try {
     const page = await hb.dashboard();
-    assert.deepEqual(await order(page), [['todo', 'notes'], ['tabs', 'snoozed', 'read'], ['focus', 'time']]);
+    assert.deepEqual(await order(page), [['todo', 'notes'], ['tabs', 'snoozed', 'read'], ['focus', 'time', 'channel']]);
     assert.equal(await page.isHidden('.panel-tools'), true, 'no tools until you customize');
 
     await page.click('#scene-btn');
@@ -46,24 +46,24 @@ test('customize: arrows, hide and show, drag, reset with undo, colors', async ()
     await page.click('[aria-label="Move Notes up"]');
     await page.click('[aria-label="Move Time left"]');
     await sleep(300);
-    assert.deepEqual(await order(page), [['notes', 'todo'], ['tabs', 'time', 'snoozed', 'read'], ['focus']], 'Time keeps its place (second) in the next column');
+    assert.deepEqual(await order(page), [['notes', 'todo'], ['tabs', 'time', 'snoozed', 'read'], ['focus', 'channel']], 'Time keeps its place (second) in the next column');
 
     await page.click('[aria-label="Hide Snoozed"]');
     await sleep(300);
     assert.equal(await page.isHidden('[data-panel="snoozed"]'), true);
     await page.click('#studio .menu-chip >> text=Snoozed');
     await sleep(300);
-    assert.deepEqual((await order(page))[2], ['focus', 'snoozed'], 'back at the bottom of the shortest column');
+    assert.deepEqual((await order(page))[0], ['notes', 'todo', 'snoozed'], 'back at the bottom of the shortest column');
 
     // Drag Focus to the top of the first column.
     await page.dragAndDrop('[data-panel="focus"] .panel-tools', '[data-panel="notes"]', { targetPosition: { x: 40, y: 10 } });
     await sleep(300);
-    assert.deepEqual((await order(page))[0], ['focus', 'notes', 'todo']);
+    assert.deepEqual((await order(page))[0], ['focus', 'notes', 'todo', 'snoozed']);
 
     // Survives a reload (tools hidden again).
     await page.reload();
     await page.waitForSelector('#dock .dock-item');
-    assert.deepEqual((await order(page))[0], ['focus', 'notes', 'todo']);
+    assert.deepEqual((await order(page))[0], ['focus', 'notes', 'todo', 'snoozed']);
     await page.fill('#search', 'customize');
     await page.waitForSelector('#results li .kind >> text=Do');
     await page.press('#search', 'Enter');
@@ -72,10 +72,10 @@ test('customize: arrows, hide and show, drag, reset with undo, colors', async ()
     // Reset, then undo.
     await page.click('#studio >> text=Reset layout');
     await sleep(300);
-    assert.deepEqual(await order(page), [['todo', 'notes'], ['tabs', 'snoozed', 'read'], ['focus', 'time']]);
+    assert.deepEqual(await order(page), [['todo', 'notes'], ['tabs', 'snoozed', 'read'], ['focus', 'time', 'channel']]);
     await page.click('.toast >> text=Undo');
     await sleep(300);
-    assert.deepEqual((await order(page))[0], ['focus', 'notes', 'todo']);
+    assert.deepEqual((await order(page))[0], ['focus', 'notes', 'todo', 'snoozed']);
 
     // Colors and glass.
     await page.click('.swatch >> text=Mint');
