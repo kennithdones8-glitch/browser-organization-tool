@@ -12,9 +12,11 @@ import { goalStatus } from '../lib/goals.js';
 import { MAIN_NOTE, tagsOf, noteName, sortNotes, makeNote, appendLine } from '../lib/notes.js';
 import { rank } from '../lib/search.js';
 import { PANELS, normalizeLayout, movePanel, placePanel, hidePanel, showPanel, findPanel, ACCENTS, GLASS } from '../lib/layout.js';
-import { weekReview, change, addDays } from '../lib/analytics.js';
+import { weekReview, change, addDays, keyOf } from '../lib/analytics.js';
 import { countTask, rollup } from '../lib/analytics-store.js';
 import { FILE_KEYS } from '../lib/sync-core.js';
+import { aiReady, modelStatus, downloadModel, ask, summarize as summarizeText, pageText } from '../lib/ai.js';
+import { briefingFacts, briefingPrompt, BRIEFING_SYSTEM, TASKS_SYSTEM, TASKS_SCHEMA, tasksPrompt, tasksToOrganize, checkSuggestions, WEEK_SYSTEM } from '../lib/briefing.js';
 import { syncSettings } from '../lib/sync-chrome.js';
 import { syncNow, chooseFolder, reconnect, disconnectFolder, folderAccess } from '../lib/sync-file.js';
 import { parseTask, describe, fmtDue, nextDue, taskView, projectsOf, REPEAT_LABEL } from '../lib/tasks.js';
@@ -67,8 +69,15 @@ function toast(text, { action, error = false, ms = 6000 } = {}) {
     el('span', {}, text),
     action && el('button', { class: 'quiet small', onclick: async () => { box.remove(); await action.run(); } }, action.label),
     el('button', { class: 'quiet round', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => box.remove() }, icon('x', 14)));
-  document.body.append(box);
+  (document.querySelector('dialog[open]') || document.body).append(box); // inside an open window, or it couldn't be clicked
   toastTimer = setTimeout(() => box.remove(), ms);
+}
+
+// Redraws a window's contents, keeping a message that's showing in it.
+function refill(dialog, ...children) {
+  const t = dialog.querySelector(':scope > .toast');
+  dialog.replaceChildren(...children.filter((c) => c != null && c !== false));
+  if (t) dialog.append(t);
 }
 
 // Removes items from a list with `change`, then offers to put them back.
@@ -149,6 +158,8 @@ async function renderSceneMenu() {
     await placeSection(),
     el('button', { role: 'menuitem', onclick: () => { closeSceneMenu(); setCustomizing(true); } }, icon('panels', 17), 'Customize layout & colors…'),
     el('button', { role: 'menuitem', onclick: () => { closeSceneMenu(); openSync(); } }, icon('repeat', 17), 'Sync between computers…'),
+    el('button', { role: 'menuitem', onclick: () => { closeSceneMenu(); openBrief(); } }, icon('sun', 17), 'Today’s briefing'),
+    el('button', { role: 'menuitem', onclick: () => { closeSceneMenu(); openAI(); } }, icon('sparkle', 17), 'Smart features…'),
     el('hr'),
     await weatherSection(),
     el('hr'),
@@ -955,6 +966,7 @@ async function renderReadLater() {
       el('div', { class: 'grow' },
         el('a', { class: 'title', href: i.url, title: i.url }, i.title),
         i.note && el('div', { class: 'note-line' }, i.note),
+        i.summary && el('div', { class: 'summary' }, icon('sparkle', 12), el('span', {}, i.summary), iconBtn('x', 'Hide summary', () => clearSummary(i.id))),
         editingTags === i.id
           ? el('input', {
             class: 'todo-edit tag-edit', value: (i.tags || []).map((t) => `#${t}`).join(' '), placeholder: '#recipes #work', 'aria-label': 'Tags',
@@ -964,6 +976,9 @@ async function renderReadLater() {
           : el('div', { class: 'sub' }, `${hostOf(i.url)} · ${i.readAt ? `read ${timeAgo(i.readAt)}` : timeAgo(i.added)}`,
             ...(i.tags || []).map((t) => el('button', { class: 'proj', onclick: () => setReadFilter(undefined, t) }, `#${t}`)))),
       el('span', { class: 'row-actions' },
+        aiUsable && !i.summary && (summarizing.has(i.id)
+          ? el('span', { class: 'spin', title: 'Summarizing…' }, icon('sparkle', 16))
+          : iconBtn('sparkle', 'Summarize with AI', () => summarizePage(i))),
         iconBtn('tag', 'Tags', () => { editingTags = i.id; renderReadLater(); }),
         i.readAt
           ? iconBtn('undo', 'Back to your reading list', () => archivePage(i, false))
@@ -1558,7 +1573,7 @@ async function renderSync() {
           : el('button', { class: 'primary small', disabled: syncBusy, onclick: () => syncFolderNow(reconnect) }, 'Reconnect'),
         el('button', { class: 'quiet small', onclick: async () => { await disconnectFolder(); renderSync(); } }, 'Disconnect'))];
 
-  syncEl.replaceChildren(
+  refill(syncEl, 
     el('header', { class: 'review-head' },
       el('div', {},
         el('h2', { id: 'sync-title' }, 'Sync between computers'),
@@ -1603,6 +1618,211 @@ chrome.storage.onChanged.addListener((changes, area) => {
 setInterval(() => { if (!document.hidden) syncNow().catch(() => {}); }, 2 * 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow().catch(() => {}); });
 
+// ---------- Smart features (optional AI, on this computer) ----------
+
+const aiEl = $('#ai');
+const briefEl = $('#brief');
+let aiUsable = false;   // on, and the model is ready
+let aiDownload = null;  // 0..1 while downloading
+const aiText = {};      // answers already written this visit, so reopening doesn't ask again
+
+async function refreshAI() {
+  const was = aiUsable;
+  aiUsable = await aiReady();
+  if (was !== aiUsable) { renderReadLater(); if (reviewEl.open) renderReview(); if (briefEl.open) renderBrief(); }
+}
+for (const d of [aiEl, briefEl]) d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
+
+async function openAI() { await renderAI(); if (!aiEl.open) aiEl.showModal(); }
+
+const MODEL_TEXT = {
+  unsupported: 'This browser doesn’t have built-in AI yet. It’s in Chrome 138 and newer on Windows, Mac and Linux (and coming to Edge). Everything else in Homebase works the same without it.',
+  unavailable: 'Chrome’s built-in AI isn’t available here. Check that “On-device AI” is on at chrome://settings/ai. It also needs about 22 GB of free disk space and either a graphics card with more than 4 GB of memory or 16 GB of RAM.',
+  downloadable: 'Chrome needs to download its AI model once (a few GB). After that it works offline.',
+  downloading: 'Chrome is downloading its AI model…',
+  available: 'Ready. It runs on this computer.',
+};
+
+async function renderAI() {
+  const [mode, status] = [(await get('aiSettings')).mode, await modelStatus()];
+  const on = mode === 'local';
+  const setMode = async (m) => { await set('aiSettings', { mode: m }); renderAI(); };
+  const seg = el('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Smart features' },
+    ...[['off', 'Off'], ['local', 'On this computer']].map(([m, label]) =>
+      el('button', { role: 'radio', 'aria-checked': String(mode === m), disabled: m === 'local' && ['unsupported', 'unavailable'].includes(status), onclick: () => setMode(m) }, label)));
+  const statusPart = on && [
+    el('p', {}, aiDownload !== null ? `Downloading… ${Math.round(aiDownload * 100)}%` : MODEL_TEXT[status]),
+    status === 'downloadable' && aiDownload === null && el('div', { class: 'sync-actions' }, el('button', {
+      class: 'primary small',
+      onclick: async () => {
+        aiDownload = 0; renderAI();
+        try { await downloadModel((p) => { aiDownload = p; if (aiEl.open) renderAI(); }); toast('The AI model is ready.'); }
+        catch (e) { toast(`The download didn’t finish: ${e.message || e}`, { error: true }); }
+        aiDownload = null; await refreshAI(); renderAI();
+      },
+    }, icon('download', 14), 'Download the model')),
+  ];
+  refill(aiEl, 
+    el('header', { class: 'review-head' },
+      el('div', {},
+        el('h2', { id: 'ai-title' }, 'Smart features'),
+        el('div', { class: 'time-sub' }, 'Optional AI. Off unless you turn it on.')),
+      el('div', { class: 'review-nav' }, iconBtn('x', 'Close', () => aiEl.close()))),
+    el('div', { class: 'review-cards sync-cards' },
+      el('article', { class: 'review-card' },
+        el('h3', {}, icon('sparkle', 14), 'Chrome’s built-in AI'),
+        el('p', { class: 'time-sub' }, 'Uses the AI model that comes with Chrome. It runs on this computer: nothing you write is sent to an AI company, and it costs nothing.'),
+        seg, ...(statusPart || [!on && el('p', { class: 'time-sub' }, MODEL_TEXT[status])]).filter(Boolean)),
+      el('article', { class: 'review-card' },
+        el('h3', {}, icon('list', 14), 'What it does'),
+        el('ul', { class: 'ai-list' },
+          el('li', {}, el('b', {}, 'Today’s briefing'), ' is written as a short paragraph. Without AI you get the same facts as a list.'),
+          el('li', {}, el('b', {}, 'Organize tasks'), ' suggests a project and a date for tasks that have none. You pick which to apply, and can undo.'),
+          el('li', {}, el('b', {}, 'Summarize'), ' a saved page in three points, from the Read later list.'),
+          el('li', {}, el('b', {}, 'Reflect'), ' on your week, at the bottom of the weekly review.')))),
+    el('footer', { class: 'review-foot' }, el('span', {}, 'The AI only suggests. It never changes or deletes anything without your click.')));
+}
+
+// ----- Today's briefing -----
+
+async function briefingData() {
+  const [todos, snoozed, goals, stats, extra, wset, weather, focusLog] = await Promise.all(
+    ['todos', 'snoozed', 'timeGoals', 'timeStats', 'goalExtra', 'weatherSettings', 'weather', 'focusLog'].map((k) => get(k)));
+  const yesterday = addDays(todayKey(), -1);
+  const wx = sceneWeather(wset, weather);
+  return {
+    todos, snoozed,
+    goals: goalStatus(goals, stats, extra),
+    weather: wx && { label: wx.label, temp: fmtTemp(weather.tempC, wset.units || defaultUnits()) },
+    focusYesterdayMin: focusLog.filter((f) => keyOf(f.start) === yesterday).reduce((s, f) => s + (f.end - f.start) / 60000, 0),
+  };
+}
+
+let briefSuggest = null; // {state: 'asking' | 'ready', items, picked: Set}
+
+async function openBrief() { briefSuggest = null; await renderBrief(); if (!briefEl.open) briefEl.showModal(); }
+
+function aiParagraph(cacheKey, makePrompt, rerender) {
+  if (aiText[cacheKey] === undefined) {
+    aiText[cacheKey] = null; // asking
+    makePrompt().then((t) => { aiText[cacheKey] = t || ''; }, (e) => { aiText[cacheKey] = ''; console.warn('AI:', e); }).then(rerender);
+  }
+  const t = aiText[cacheKey];
+  return el('p', { class: `ai-text${t === null ? ' busy' : ''}` }, icon('sparkle', 14), t === null ? 'Writing…' : t || 'The AI couldn’t write this just now.');
+}
+
+async function renderBrief() {
+  const data = await briefingData();
+  const facts = briefingFacts(data);
+  const now = new Date();
+  const key = `brief:${JSON.stringify(facts)}`;
+  const toOrganize = tasksToOrganize(data.todos);
+
+  let suggestPart = null;
+  if (aiUsable && toOrganize.length) {
+    if (!briefSuggest) {
+      suggestPart = el('div', { class: 'sync-actions' }, el('button', {
+        class: 'small',
+        onclick: async () => {
+          briefSuggest = { state: 'asking' }; renderBrief();
+          try {
+            const raw = await ask({ system: TASKS_SYSTEM, prompt: tasksPrompt(data.todos, now), schema: TASKS_SCHEMA });
+            const items = checkSuggestions(raw, data.todos, now);
+            briefSuggest = { state: 'ready', items, picked: new Set(items.map((i) => i.id)) };
+          } catch (e) { briefSuggest = null; toast(`The AI couldn’t do that just now: ${e.message || e}`, { error: true }); }
+          renderBrief();
+        },
+      }, icon('sparkle', 14), `Suggest projects & dates for ${plural(toOrganize.length, 'task')}`));
+    } else if (briefSuggest.state === 'asking') {
+      suggestPart = el('p', { class: 'ai-text busy' }, icon('sparkle', 14), 'Looking at your tasks…');
+    } else if (!briefSuggest.items.length) {
+      suggestPart = el('p', { class: 'time-sub' }, 'No suggestions: nothing obvious to add.');
+    } else {
+      const { items, picked } = briefSuggest;
+      suggestPart = el('div', { class: 'suggest' },
+        el('div', { class: 'time-sub' }, 'Suggestions. Untick any you don’t want:'),
+        el('ul', { class: 'suggest-list' }, ...items.map((s) => el('li', {},
+          el('label', {},
+            el('input', { type: 'checkbox', checked: picked.has(s.id), onchange: (e) => { if (e.target.checked) picked.add(s.id); else picked.delete(s.id); } }),
+            el('span', { class: 't' }, s.text), el('span', { class: 'proj' }, s.label))))),
+        el('div', { class: 'sync-actions' },
+          el('button', { class: 'primary small', onclick: () => applySuggestions(items.filter((s) => picked.has(s.id))) }, 'Apply selected'),
+          el('button', { class: 'quiet small', onclick: () => { briefSuggest = null; renderBrief(); } }, 'Dismiss')));
+    }
+  }
+
+  refill(briefEl, 
+    el('header', { class: 'review-head' },
+      el('div', {},
+        el('h2', { id: 'brief-title' }, 'Today'),
+        el('div', { class: 'time-sub' }, now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }))),
+      el('div', { class: 'review-nav' }, iconBtn('x', 'Close', () => briefEl.close()))),
+    aiUsable && aiParagraph(key, () => ask({ system: BRIEFING_SYSTEM, prompt: briefingPrompt(facts, now) }), () => briefEl.open && renderBrief()),
+    el('ul', { class: 'brief-facts' }, ...facts.map((f) => el('li', { 'data-kind': f.kind }, f.text))),
+    suggestPart,
+    el('footer', { class: 'review-foot' },
+      el('span', {}, aiUsable ? 'Written on this computer from your own lists.' : 'From your own lists.'),
+      !aiUsable && el('button', { class: 'quiet small', onclick: () => { briefEl.close(); openAI(); } }, icon('sparkle', 14), 'Smart features…')));
+}
+
+async function applySuggestions(chosen) {
+  if (!chosen.length) return;
+  const before = {};
+  await update('todos', (list) => {
+    for (const s of chosen) {
+      const t = list.find((x) => x.id === s.id);
+      if (!t) continue;
+      before[t.id] = { project: t.project, due: t.due };
+      if (s.project && !t.project) t.project = s.project;
+      if (s.due && !t.due) t.due = s.due;
+    }
+    return list;
+  });
+  briefSuggest = null;
+  renderBrief();
+  toast(`Updated ${plural(Object.keys(before).length, 'task')}`, {
+    action: {
+      label: 'Undo',
+      run: () => update('todos', (list) => {
+        for (const t of list) {
+          const b = before[t.id];
+          if (!b) continue;
+          for (const f of ['project', 'due']) { if (b[f] === undefined) delete t[f]; else t[f] = b[f]; }
+        }
+        return list;
+      }),
+    },
+  });
+}
+
+// ----- Summaries of saved pages -----
+
+const summarizing = new Set();
+async function summarizePage(item) {
+  summarizing.add(item.id); renderReadLater();
+  try {
+    const summary = await summarizeText(await pageText(item.url));
+    await update('readLater', (l) => { const x = l.find((y) => y.id === item.id); if (x) x.summary = summary; return l; });
+  } catch (e) {
+    toast(`Couldn’t summarize “${short(item.title)}”: ${e.message || e}`, { error: true });
+  }
+  summarizing.delete(item.id); renderReadLater();
+}
+const clearSummary = (id) => update('readLater', (l) => { const x = l.find((y) => y.id === id); if (x) delete x.summary; return l; });
+
+// ----- A reflection on the week -----
+
+function reflectionPrompt(r) {
+  const lines = [
+    `Time online: ${r.time.total ? fmtDuration(r.time.total) : 'none tracked'}${r.time.prevTracked >= 3 ? ` (the week before: ${fmtDuration(r.time.prev)})` : ''}.`,
+    `Focus: ${r.focus.minutes} minutes in ${r.focus.sessions} sessions, ${r.focus.completed} finished (the week before: ${r.focus.prev} minutes).`,
+    `Tasks done: ${r.tasks.done} (the week before: ${r.tasks.prev}).`,
+    ...r.limits.map((l) => `Daily limit on ${l.domain}: kept ${l.kept} of ${l.of} days.`),
+    r.sites.length && `Top sites: ${r.sites.slice(0, 3).map((s) => `${s.domain} ${fmtDuration(s.ms)}`).join(', ')}.`,
+  ];
+  return lines.filter(Boolean).join('\n');
+}
+
 // ---------- Weekly review ----------
 // Cards for the 7 days ending `reviewEnd`, compared with the week before.
 // The arrows step back through older weeks, as far as your history goes.
@@ -1630,6 +1850,7 @@ function card(title, iconName, big, sub, extra) {
     extra);
 }
 
+let reflectKey = null; // the week you asked to reflect on
 async function renderReview() {
   if (!reviewEnd) return;
   const keys = ['dayLog', 'timeStats', 'focusLog', 'taskLog', 'timeGoals', 'goalExtra', 'historyDays'];
@@ -1674,7 +1895,7 @@ async function renderReview() {
   const keep = el('select', { 'aria-label': 'How long to keep history', onchange: (e) => set('historyDays', Number(e.target.value)) },
     ...[[30, '30 days'], [90, '90 days'], [365, 'a year']].map(([v, t]) => el('option', { value: v, selected: data.historyDays === v }, t)));
 
-  reviewEl.replaceChildren(
+  refill(reviewEl, 
     el('header', { class: 'review-head' },
       el('div', {},
         el('h2', { id: 'review-title' }, isThisWeek ? 'Your week' : 'Week in review'),
@@ -1684,9 +1905,11 @@ async function renderReview() {
         iconBtn('next', 'Next week', () => { reviewEnd = addDays(reviewEnd, 7) > today ? today : addDays(reviewEnd, 7); renderReview(); }),
         iconBtn('x', 'Close', () => reviewEl.close()))),
     r.hasData ? chart : '',
+    aiUsable && r.hasData && reflectKey === `${reviewEnd}` && aiParagraph(`week:${reflectionPrompt(r)}`, () => ask({ system: WEEK_SYSTEM, prompt: reflectionPrompt(r) }), () => reviewEl.open && renderReview()),
     el('div', { class: 'review-cards' }, ...cards),
     el('footer', { class: 'review-foot' },
       el('span', {}, 'Kept on this computer only. Keep summaries for ', keep, '.'),
+      aiUsable && r.hasData && reflectKey !== `${reviewEnd}` && el('button', { class: 'quiet small', onclick: () => { reflectKey = `${reviewEnd}`; renderReview(); } }, icon('sparkle', 14), 'Reflect on this week'),
       el('span', { class: 'time-sub' }, `History from ${shortDate(oldest)}`)));
   reviewEl.querySelector('[aria-label="Previous week"]').disabled = addDays(reviewEnd, -7) < oldest;
   reviewEl.querySelector('[aria-label="Next week"]').disabled = isThisWeek;
@@ -1739,6 +1962,8 @@ async function runCommand(c) {
     case 'review': return openReview();
     case 'customize': return setCustomizing(true);
     case 'sync': return openSync();
+    case 'brief': return openBrief();
+    case 'ai': return openAI();
   }
 }
 
@@ -1804,6 +2029,7 @@ const renderers = {
   scenePlace: renderPlace,
   layout: renderLayout,
   'sync:settings': () => syncEl.open && renderSync(),
+  aiSettings: async () => { await refreshAI(); if (aiEl.open) renderAI(); },
   theme: renderTheme,
   sceneSeason: renderPlace,
   weatherSettings: () => { renderWeather(); renderPlace(); },

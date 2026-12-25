@@ -760,3 +760,29 @@ body.customizing .col.drop-here { background: rgba(255, 255, 255, 0.06); outline
 .sync-cards .review-card p { margin: 0; font-size: 13.5px; line-height: 1.5; }
 .sync-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 4px; }
 .sync-error { margin: 12px 0 0; padding: 8px 12px; border-radius: 10px; background: rgba(255, 120, 100, 0.12); color: #ffc0b4; font-size: 13px; }
+
+/* Smart features */
+.seg { display: inline-flex; padding: 3px; border-radius: 999px; background: rgba(255,255,255,0.07); gap: 2px; align-self: flex-start; }
+.seg button { border: 0; background: none; color: inherit; padding: 5px 12px; border-radius: 999px; font: inherit; font-size: 13px; cursor: pointer; opacity: 0.75; }
+.seg button[aria-checked="true"] { background: rgba(255,255,255,0.16); opacity: 1; font-weight: 600; }
+.seg button:disabled { opacity: 0.35; cursor: not-allowed; }
+.ai-list { margin: 0; padding-left: 18px; font-size: 13.5px; line-height: 1.5; display: grid; gap: 6px; }
+.ai-text { display: flex; gap: 10px; align-items: flex-start; margin: 4px 0 14px; padding: 12px 14px; border-radius: 14px; background: color-mix(in srgb, var(--amber) 12%, transparent); font-size: 15px; line-height: 1.55; }
+.ai-text svg { flex: none; margin-top: 4px; color: var(--amber); }
+.ai-text.busy { opacity: 0.7; }
+.brief { width: min(560px, calc(100vw - 32px)); }
+.brief-facts { margin: 0 0 12px; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 14.5px; line-height: 1.45; }
+.brief-facts li { padding-left: 14px; position: relative; }
+.brief-facts li::before { content: ''; position: absolute; left: 0; top: 0.6em; width: 6px; height: 6px; border-radius: 50%; background: rgba(255,255,255,0.4); }
+.brief-facts li[data-kind="overdue"]::before { background: #ff9b85; }
+.brief-facts li[data-kind="today"]::before { background: var(--amber); }
+.suggest-list { list-style: none; margin: 6px 0 6px; padding: 0; display: grid; gap: 4px; max-height: 240px; overflow: auto; }
+.suggest-list label { display: flex; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 10px; cursor: pointer; font-size: 14px; }
+.suggest-list label:hover { background: rgba(255,255,255,0.06); }
+.suggest-list .t { flex: 1; }
+.summary { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0 2px; font-size: 12.5px; line-height: 1.45; opacity: 0.85; white-space: pre-line; }
+.summary > svg { flex: none; margin-top: 3px; color: var(--amber); }
+.summary button.round { width: 22px; height: 22px; min-width: 0; padding: 0; flex: none; opacity: 0; }
+.summary:hover button.round, .summary button.round:focus-visible { opacity: 0.7; }
+.spin { display: inline-grid; place-items: center; width: 28px; color: var(--amber); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
