@@ -2022,7 +2022,7 @@ async function renderChannel() {
     s.next && el('p', { class: 'time-sub' }, `Next to post: ${s.next.title}, ${new Date(s.next.at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`),
     el('div', { class: 'todo-foot' },
       el('span', { class: 'meta' }, waiting ? `${waiting} waiting for your OK` : `${s.ready} ready to post`),
-      last.open && el('a', { class: 'channel-open', href: `${STUDIO}/#${waiting ? 'approval' : y ? 'analytics' : 'overview'}` }, waiting ? 'Review' : 'Open studio', icon('open', 14))),
+      last.open && el('a', { class: 'channel-open', href: `${last.url || STUDIO}/#${waiting ? 'approval' : y ? 'analytics' : 'overview'}` }, waiting ? 'Review' : 'Open studio', icon('open', 14))),
   ].filter(Boolean));
 }
 const channelShown = () => !document.hidden && !panelEl('channel').hidden;

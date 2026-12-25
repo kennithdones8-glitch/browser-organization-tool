@@ -16,6 +16,11 @@ test('shows the studio, and keeps the last numbers when it closes', async () => 
     const text = await page.innerText('[data-panel="channel"]');
     for (const t of ['1,234', '777', '<b>Top</b>', '91% watched', 'Making this', '2 waiting for your OK', 'Animating · 25%']) assert.ok(text.includes(t), `${t} in ${text}`);
     assert.equal(await page.getAttribute('.channel-open', 'href'), 'http://127.0.0.1:8765/#approval');
+    // another program takes the usual address; the studio opens on the next one
+    await h.ctx.route('http://127.0.0.1:8765/**', (r) => r.fulfill({ json: { hello: 'not the studio' } }));
+    await h.ctx.route('http://127.0.0.1:8766/**', (r) => (open ? r.fulfill({ json: summary }) : r.abort()));
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('.channel-open')?.href === 'http://127.0.0.1:8766/#approval');
     open = false;
     await page.reload();
     await page.waitForFunction(() => document.querySelector('#channel-when').textContent.startsWith('Studio closed'));
