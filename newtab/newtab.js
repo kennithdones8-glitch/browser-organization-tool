@@ -11,6 +11,8 @@ import { fmtWake, removeSnoozed } from '../lib/snooze.js';
 import { goalStatus } from '../lib/goals.js';
 import { MAIN_NOTE, tagsOf, noteName, sortNotes, makeNote, appendLine } from '../lib/notes.js';
 import { rank } from '../lib/search.js';
+import { weekReview, change, addDays } from '../lib/analytics.js';
+import { countTask, rollup } from '../lib/analytics-store.js';
 import { parseTask, describe, fmtDue, nextDue, taskView, projectsOf, REPEAT_LABEL } from '../lib/tasks.js';
 import { matchCommands } from '../lib/commands.js';
 import { migrate, getSnapshot, restoreSnapshot } from '../lib/migrate.js';
@@ -543,6 +545,7 @@ function taskRow(t) {
 // Ticking off a repeating task brings the next one back, due on its next date.
 // Unticking it again takes that next one away (if you haven't touched it).
 async function toggleTask(id) {
+  let counted = null; // [day, +1 or -1] for the weekly review's task count
   await update('todos', (ts) => {
     const i = ts.findIndex((x) => x.id === id);
     if (i < 0) return;
@@ -550,6 +553,7 @@ async function toggleTask(id) {
     t.done = !t.done;
     if (t.done) {
       t.completedAt = Date.now();
+      counted = [todayKey(), 1];
       if (t.repeat) {
         const next = { id: uid(), text: t.text, done: false, created: Date.now(), due: nextDue(t), repeat: t.repeat };
         if (t.project) next.project = t.project;
@@ -557,12 +561,14 @@ async function toggleTask(id) {
         ts.splice(i + 1, 0, next);
       }
     } else {
+      if (t.completedAt) counted = [new Date(t.completedAt).toLocaleDateString('en-CA'), -1];
       delete t.completedAt;
       const j = t.spawned ? ts.findIndex((x) => x.id === t.spawned && !x.done) : -1;
       if (j >= 0) ts.splice(j, 1);
       delete t.spawned;
     }
   });
+  if (counted) await countTask(...counted);
 }
 
 async function saveEdit(id, value) {
@@ -1305,6 +1311,95 @@ searchEl.addEventListener('keydown', (e) => {
 searchEl.addEventListener('blur', () => setTimeout(() => (resultsEl.hidden = true), 120));
 searchEl.addEventListener('focus', () => { if (results.length) resultsEl.hidden = false; });
 
+// ---------- Weekly review ----------
+// Cards for the 7 days ending `reviewEnd`, compared with the week before.
+// The arrows step back through older weeks, as far as your history goes.
+
+const reviewEl = $('#review');
+let reviewEnd = null;
+
+const dayName = (k, style = 'long') => new Date(`${k}T12:00`).toLocaleDateString(undefined, { weekday: style });
+const shortDate = (k) => new Date(`${k}T12:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+async function openReview(end = todayKey()) {
+  reviewEnd = end;
+  await rollup().catch(() => {}); // make sure days that just ended are summarized
+  await renderReview();
+  if (!reviewEl.open) reviewEl.showModal();
+}
+$('#review-open').addEventListener('click', () => openReview());
+reviewEl.addEventListener('click', (e) => { if (e.target === reviewEl) reviewEl.close(); }); // click outside to close
+
+function card(title, iconName, big, sub, extra) {
+  return el('article', { class: 'review-card' },
+    el('h3', {}, icon(iconName, 14), title),
+    el('div', { class: 'review-big' }, big),
+    sub && el('div', { class: 'time-sub' }, sub),
+    extra);
+}
+
+async function renderReview() {
+  if (!reviewEnd) return;
+  const keys = ['dayLog', 'timeStats', 'focusLog', 'taskLog', 'timeGoals', 'goalExtra', 'historyDays'];
+  const data = Object.fromEntries(await Promise.all(keys.map(async (k) => [k, await get(k)])));
+  const today = todayKey();
+  const r = weekReview(data, reviewEnd, today);
+  const oldest = addDays(today, -(data.historyDays - 1));
+  const isThisWeek = reviewEnd >= today;
+
+  const chartMax = Math.max(...r.days.map((d) => d.total), 1);
+  const chart = el('div', { class: 'week-chart', role: 'list', 'aria-label': 'Time per day' },
+    ...r.days.map((d) => {
+      const tip = `${dayName(d.key)}, ${shortDate(d.key)}: ${d.total ? fmtDuration(d.total) : 'no time tracked'}`
+        + `${d.focus.minutes >= 1 ? ` · ${Math.round(d.focus.minutes)} min focus` : ''}${d.tasks ? ` · ${plural(d.tasks, 'task')} done` : ''}`;
+      return el('div', { class: `day${d.key === today ? ' today' : ''}`, role: 'listitem', tabindex: 0, 'aria-label': tip },
+        el('div', { class: 'col' }, el('div', { class: 'bar', style: `height:${d.total ? Math.max(4, (d.total / chartMax) * 100) : 0}%` })),
+        el('span', { class: 'lbl' }, d.key === today ? 'Today' : dayName(d.key, 'short')),
+        el('span', { class: 'tip', role: 'tooltip' }, tip));
+    }));
+
+  const cards = r.hasData ? [
+    card('Time online', 'clock', r.time.total ? fmtDuration(r.time.total) : '—',
+      [r.time.average && `about ${fmtDuration(r.time.average)} a day`, r.time.prevTracked >= 3 && change(r.time.total, r.time.prev),
+        r.time.busiest && `most on ${dayName(r.time.busiest)}`].filter(Boolean).join(' · ')),
+    card('Focus', 'target', r.focus.minutes ? (r.focus.minutes < 60 ? `${r.focus.minutes} min` : fmtDuration(r.focus.minutes * 60000)) : 'None yet',
+      r.focus.sessions
+        ? [`${plural(r.focus.sessions, 'session')}, ${r.focus.completed} finished`, change(r.focus.minutes, r.focus.prev), r.focus.best && `best on ${dayName(r.focus.best)}`].filter(Boolean).join(' · ')
+        : 'Start a focus session from the Focus panel, or type “focus 25”.'),
+    card('Tasks done', 'check', String(r.tasks.done),
+      [change(r.tasks.done, r.tasks.prev), r.tasks.best && r.tasks.done > 1 && `most on ${dayName(r.tasks.best)}`].filter(Boolean).join(' · ') || (r.tasks.done ? '' : 'Ticked-off tasks are counted here.')),
+    r.limits.length && card('Daily limits', 'snooze', `${r.limits.reduce((s, l) => s + l.kept, 0)} of ${r.limits.reduce((s, l) => s + l.of, 0)} days`, 'stayed within your limits',
+      el('ul', { class: 'review-list' }, ...r.limits.map((l) => el('li', {}, siteIcon(`https://${l.domain}`, 16), el('span', { class: 't' }, l.domain),
+        el('span', { class: l.kept === l.of ? 'ok' : 'over' }, l.kept === l.of ? `kept all ${l.of} days` : `${l.kept} of ${l.of} days`))))),
+    r.sites.length && card('Top sites', 'globe', r.sites[0].domain, `${fmtDuration(r.sites[0].ms)} this week`,
+      el('ul', { class: 'review-list' }, ...r.sites.map((s) => {
+        const diff = s.prev ? Math.round(((s.ms - s.prev) / s.prev) * 100) : null;
+        return el('li', {}, siteIcon(`https://${s.domain}`, 16), el('span', { class: 't' }, s.domain), el('span', {}, fmtDuration(s.ms)),
+          el('small', { title: 'Compared with the week before' }, diff === null ? 'new' : Math.abs(diff) < 3 ? '≈' : `${diff > 0 ? '↑' : '↓'}${Math.abs(diff)}%`));
+      }))),
+  ].filter(Boolean) : [empty('Nothing recorded for this week.', isThisWeek ? 'Browse, focus and tick off tasks, and your week shows up here.' : 'Homebase only keeps what happened after you installed 1.3 (and up to your history setting).')];
+
+  const keep = el('select', { 'aria-label': 'How long to keep history', onchange: (e) => set('historyDays', Number(e.target.value)) },
+    ...[[30, '30 days'], [90, '90 days'], [365, 'a year']].map(([v, t]) => el('option', { value: v, selected: data.historyDays === v }, t)));
+
+  reviewEl.replaceChildren(
+    el('header', { class: 'review-head' },
+      el('div', {},
+        el('h2', { id: 'review-title' }, isThisWeek ? 'Your week' : 'Week in review'),
+        el('div', { class: 'time-sub' }, `${shortDate(r.start)} – ${shortDate(r.end)}`)),
+      el('div', { class: 'review-nav' },
+        iconBtn('prev', 'Previous week', () => { reviewEnd = addDays(reviewEnd, -7); renderReview(); }),
+        iconBtn('next', 'Next week', () => { reviewEnd = addDays(reviewEnd, 7) > today ? today : addDays(reviewEnd, 7); renderReview(); }),
+        iconBtn('x', 'Close', () => reviewEl.close()))),
+    r.hasData ? chart : '',
+    el('div', { class: 'review-cards' }, ...cards),
+    el('footer', { class: 'review-foot' },
+      el('span', {}, 'Kept on this computer only. Keep summaries for ', keep, '.'),
+      el('span', { class: 'time-sub' }, `History from ${shortDate(oldest)}`)));
+  reviewEl.querySelector('[aria-label="Previous week"]').disabled = addDays(reviewEnd, -7) < oldest;
+  reviewEl.querySelector('[aria-label="Next week"]').disabled = isThisWeek;
+}
+
 // ---------- Commands typed in the search box ----------
 
 function clearSearch() {
@@ -1349,6 +1444,7 @@ async function runCommand(c) {
     }
     case 'open': { const s = (await get('sessions')).find((x) => x.id === a.id); if (s) restoreSession(s); return; }
     case 'backup': return downloadBackup();
+    case 'review': return openReview();
   }
 }
 
@@ -1405,6 +1501,7 @@ const renderers = {
   focus: renderFocus,
   blockedSites: renderSites,
   timeStats: renderTime,
+  historyDays: () => reviewEl.open && renderReview(),
   timeView: renderTime,
   timeGoals: renderTime,
   goalExtra: renderTime,

@@ -19,6 +19,7 @@ More screenshots are in [`docs/screenshots`](docs/screenshots).
 | **Tabs** | Close duplicate tabs, group tabs by site, save a whole window as a named session and reopen it later |
 | **Notes** | Keep as many notes as you like; the tabs above the editor switch between them, **+** starts a new one. Give a note a title, or its first line names it. Write **#tags** anywhere in a note and click one to find everything with that tag. Pin a note to keep it first. Deleting can be undone. Your notes from 1.1 become the first note. |
 | **Read later** | Save pages with an optional note from the toolbar popup, the right-click menu, or **Alt+Shift+S**. Put **#tags** in the note (*great read #recipes*) or add them with the tag button, then filter by tag. **Done** moves a page to the **Archive**, where you can still find it, bring it back or delete it. |
+| **Weekly review** | Click **Your week in review** under the Time panel (or type `review`). It shows time online, focus time and sessions finished, tasks done, how often you stayed within each daily limit, and your top sites, each compared with the week before. The arrows step back through older weeks. Once a day ends, Homebase keeps a small summary of it (total time, top sites, limits), so your history goes back 90 days instead of two weeks; you can change that to 30 days or a year at the bottom of the review. All of it stays on this computer. |
 | **One search** | The search box looks through open tabs, tasks, notes (titles, text and tags), saved and archived pages, quick links, snoozed tabs, saved windows and the pages inside them, and bookmarks. Every word you type has to appear (in any order), and title matches come first. Search **#travel** to see everything tagged travel. |
 | **Snooze tabs** | Done with a tab for now? Snooze it from the toolbar popup (moon button) or right-click → *Snooze this tab*. It closes and reopens when you choose: in an hour, later today, this evening, tomorrow, this weekend, next week, or any date and time. You get a notification when it's back. See and cancel snoozed tabs on the dashboard; they also show up in search. |
 | **Time report** | The Time panel switches between **Today** and **Week**. Week shows your total, a daily average, how it compares with last week, a bar for each day (hover for that day's total and top site), and your top sites for the week. |
@@ -91,6 +92,7 @@ lib/tasks.js       Tasks in plain words: dates, #projects, repeats, and the Toda
 lib/commands.js    Commands typed in the search box ("focus 25", "add …", "help")
 lib/notes.js       Several notes: names, #tags, order
 lib/search.js      One search across everything: matching every word and ranking results
+lib/analytics.js   Day summaries and the weekly review (lib/analytics-store.js saves them)
 lib/tabs.js        Duplicates, grouping, saved sessions
 lib/snooze.js      Tab snoozing: the preset times, saving a snoozed tab, reopening it when it's due
 lib/focus.js       Starting/stopping focus mode and the site-blocking rules

@@ -5,6 +5,7 @@ import { stopFocus, reconcileFocus } from './lib/focus.js';
 import { migrate } from './lib/migrate.js';
 import { refreshWeather } from './lib/weather.js';
 import { checkGoals } from './lib/goals.js';
+import { rollup } from './lib/analytics-store.js';
 import { wakeTime, snoozeTab, closeTab, wakeDue, PRESET_LABELS } from './lib/snooze.js';
 
 // ---------- Setup ----------
@@ -39,7 +40,7 @@ async function seedLinks() {
 
 // Upgrade stored data first (see lib/migrate.js), then put Chrome's block
 // rules and timers back in line with it. Runs every time the worker wakes.
-const ready = migrate().catch(console.error).then(() => serial(reconcileFocus));
+const ready = migrate().catch(console.error).then(() => serial(reconcileFocus)).then(() => serial(rollup));
 
 chrome.runtime.onInstalled.addListener(async () => {
   setup();
@@ -134,6 +135,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     serial(reconcileFocus); // ends a focus session even if Chrome dropped its timer
     serial(refreshTracking);
     serial(checkGoals);
+    serial(rollup); // summarizes days that just ended, for the weekly review
     serial(wakeSnoozed);
     refreshWeather().catch(() => {}); // only fetches when the last reading is 30+ min old
   }
