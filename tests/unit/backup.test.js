@@ -9,6 +9,7 @@ test('migrations keep every field (version 1 → current)', () => {
   assert.deepEqual(out.todos.map(({ created, ...t }) => t), v1.todos);
   assert.equal(typeof out.todos[0].created, 'number', 'version 3 adds a created time');
   assert.equal(v1.todos[0].created, undefined, 'the original is untouched');
+  if (v1.notes?.trim()) assert.equal(out.notesV2[0].body, v1.notes, 'version 4 turns the notes box into the first note');
   assert.equal(out.notes, 'hi');
   assert.notEqual(out, v1, 'works on a copy');
 });

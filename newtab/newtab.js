@@ -9,6 +9,8 @@ import { mountScene } from '../lib/scene.js';
 import { MODES, rgba } from '../lib/sky-time.js';
 import { fmtWake, removeSnoozed } from '../lib/snooze.js';
 import { goalStatus } from '../lib/goals.js';
+import { MAIN_NOTE, tagsOf, noteName, sortNotes, makeNote, appendLine } from '../lib/notes.js';
+import { rank } from '../lib/search.js';
 import { parseTask, describe, fmtDue, nextDue, taskView, projectsOf, REPEAT_LABEL } from '../lib/tasks.js';
 import { matchCommands } from '../lib/commands.js';
 import { migrate, getSnapshot, restoreSnapshot } from '../lib/migrate.js';
@@ -658,62 +660,156 @@ $('#todo-clear').addEventListener('click', () => withUndo('todos', (ts) => ts.fi
 todoHint.hidden = true;
 
 // ---------- Notes ----------
+// Several notes; the tabs above the editor switch between them. Any #word is
+// a tag you can search for. Notes can be open in several tabs: `synced` is
+// what this tab last loaded or saved, so if a note changes somewhere else
+// while you have unsaved typing here, you choose which version to keep.
 
-// Notes can be open in several tabs. `synced` is the text this tab last loaded
-// or saved. If the stored notes change to something else while you have
-// unsaved typing here, you choose which version to keep, instead of one tab
-// quietly overwriting the other.
 const notesEl = $('#notes');
+const titleEl = $('#note-title');
 const notesStatus = $('#notes-status');
-let synced = null;
-let conflict = null; // the other tab's text, while you decide
+let currentId = null; // the note in the editor
+let synced = null;    // {title, body} as last loaded or saved
+let conflict = null;  // the other tab's version, while you decide
 
-const saveNotes = debounce(async () => {
-  const mine = notesEl.value;
-  const ok = await withLock('notes', async () => {
-    const stored = await get('notes');
-    if (synced !== null && stored !== synced && stored !== mine) { showConflict(stored); return false; }
-    await set('notes', mine);
+const fields = () => ({ title: titleEl.value, body: notesEl.value });
+const same = (a, b) => a && b && a.title === b.title && a.body === b.body;
+const blank = (n) => !(n.title || '').trim() && !(n.body || '').trim();
+
+async function saveNow() {
+  const mine = fields();
+  if (conflict || same(mine, synced)) return;
+  if (!currentId) {
+    if (blank(mine)) return;
+    const note = makeNote({ ...mine, id: (await get('notesV2')).length ? undefined : MAIN_NOTE });
+    currentId = note.id;
     synced = mine;
-    return true;
+    await update('notesV2', (list) => [...list, note]);
+    await set('noteCurrent', note.id);
+    if (note.id === MAIN_NOTE) await set('notes', mine.body);
+    return flashSaved();
+  }
+  let clash = null;
+  await update('notesV2', (list) => {
+    const n = list.find((x) => x.id === currentId);
+    if (!n) { list.push({ ...makeNote(mine), id: currentId }); return; }
+    if (synced && !same(n, synced) && !same(n, mine)) { clash = n; return; }
+    Object.assign(n, mine, { tags: tagsOf(`${mine.title} ${mine.body}`), updated: Date.now() });
   });
-  if (!ok) return;
+  if (clash) return showConflict(clash);
+  synced = mine;
+  if (currentId === MAIN_NOTE) await set('notes', mine.body); // keeps version 1.1 working after a rollback
+  flashSaved();
+}
+const saveNotes = debounce(saveNow, 400);
+function flashSaved() {
   notesStatus.textContent = 'Saved';
   setTimeout(() => { if (notesStatus.textContent === 'Saved') notesStatus.textContent = ''; }, 1400);
-}, 400);
-notesEl.addEventListener('input', () => { if (!conflict) { notesStatus.textContent = 'Saving…'; saveNotes(); } });
+}
+for (const field of [notesEl, titleEl]) field.addEventListener('input', () => { if (!conflict) { notesStatus.textContent = 'Saving…'; saveNotes(); } });
 
 function showConflict(theirs) {
   conflict = theirs;
   notesStatus.textContent = '';
   let bar = $('#notes-conflict');
-  if (!bar) {
-    bar = el('div', { id: 'notes-conflict', class: 'notes-conflict', role: 'alert' });
-    notesEl.after(bar);
-  }
+  if (!bar) { bar = el('div', { id: 'notes-conflict', class: 'notes-conflict', role: 'alert' }); notesEl.after(bar); }
   bar.replaceChildren(
-    el('span', {}, 'These notes were changed in another tab.'),
+    el('span', {}, 'This note was changed in another tab.'),
     el('button', { class: 'quiet small', onclick: () => resolveConflict('theirs') }, 'Load theirs'),
     el('button', { class: 'primary small', onclick: () => resolveConflict('mine') }, 'Keep mine'));
 }
 
 async function resolveConflict(choice) {
-  if (choice === 'theirs') {
-    notesEl.value = await get('notes');
-    synced = notesEl.value;
-  } else {
-    await withLock('notes', async () => { await set('notes', notesEl.value); synced = notesEl.value; });
-  }
+  const theirs = conflict;
   conflict = null;
   $('#notes-conflict')?.remove();
+  if (choice === 'theirs') {
+    titleEl.value = theirs.title || '';
+    notesEl.value = theirs.body || '';
+    synced = { title: theirs.title || '', body: theirs.body || '' };
+  } else {
+    synced = { title: theirs.title || '', body: theirs.body || '' }; // write over theirs, on purpose
+    await saveNow();
+  }
 }
 
+async function openNote(id) {
+  await saveNow();
+  // Leaving a note you never wrote anything in: tidy it away.
+  const list = await get('notesV2');
+  const left = list.find((n) => n.id === currentId);
+  if (left && blank(left) && left.id !== id) await update('notesV2', (l) => l.filter((n) => n.id !== left.id));
+  await set('noteCurrent', id);
+}
+
+async function newNote() {
+  const note = makeNote({ id: (await get('notesV2')).length ? undefined : MAIN_NOTE });
+  await saveNow();
+  await update('notesV2', (list) => [...list, note]);
+  await openNote(note.id);
+  titleEl.focus();
+}
+
+let noteRender = 0;
 async function renderNotes() {
-  const stored = await get('notes');
-  if (stored === synced || stored === notesEl.value) { synced = stored; return; }
-  const unsaved = synced !== null && notesEl.value !== synced;
-  if (unsaved) showConflict(stored); // you have typing here that the other tab didn't see
-  else { notesEl.value = stored; synced = stored; }
+  const mine = ++noteRender;
+  const [list, wanted] = await Promise.all([get('notesV2'), get('noteCurrent')]);
+  if (mine !== noteRender) return;
+  const sorted = sortNotes(list);
+  const note = list.find((n) => n.id === wanted) || sorted[0] || null;
+
+  $('#note-tabs').replaceChildren(
+    ...sorted.map((n) => el('button', {
+      role: 'tab', class: 'note-tab', 'aria-selected': String(n.id === note?.id), title: noteName(n),
+      onclick: () => openNote(n.id),
+    }, n.pinned && icon('pin', 12), noteName(n))),
+    el('button', { class: 'note-tab new', title: 'New note', 'aria-label': 'New note', onclick: newNote }, icon('plus', 14)));
+  $('#note-tabs').hidden = !list.length;
+
+  const stored = note ? { title: note.title || '', body: note.body || '' } : null;
+  if ((note?.id ?? null) !== currentId) {
+    // Another note was opened (here or in another tab).
+    currentId = note?.id ?? null;
+    conflict = null;
+    $('#notes-conflict')?.remove();
+    titleEl.value = stored?.title ?? '';
+    notesEl.value = stored?.body ?? '';
+    synced = stored ?? { title: '', body: '' };
+  } else if (stored && !same(stored, synced)) {
+    if (same(stored, fields())) synced = stored;
+    else if (!same(fields(), synced)) showConflict(note); // unsaved typing here that the other tab didn't see
+    else { titleEl.value = stored.title; notesEl.value = stored.body; synced = stored; }
+  }
+
+  $('#note-tags').replaceChildren(...(note?.tags || []).map((t) => el('button', {
+    class: 'proj', title: `Find everything tagged #${t}`, onclick: () => { searchEl.value = `#${t}`; searchEl.focus(); runSearch(); },
+  }, `#${t}`)));
+  $('.note-actions').replaceChildren(...(note ? [
+    iconBtn('pin', note.pinned ? 'Unpin this note' : 'Pin this note to the front', () => update('notesV2', (l) => { const n = l.find((x) => x.id === note.id); if (n) n.pinned = !n.pinned; })),
+    iconBtn('trash', 'Delete this note', () => withUndo('notesV2', (l) => l.filter((x) => x.id !== note.id), () => `Deleted “${short(noteName(note))}”`)),
+  ] : []));
+  $('.note-actions button')?.setAttribute('aria-pressed', String(!!note?.pinned));
+}
+
+// From the command bar ("note Buy stamps"): add a line to the open note.
+async function appendToNote(text) {
+  await saveNow();
+  const [list, wanted] = await Promise.all([get('notesV2'), get('noteCurrent')]);
+  const target = list.find((n) => n.id === wanted) || sortNotes(list)[0];
+  if (!target) {
+    const note = makeNote({ body: text, id: MAIN_NOTE });
+    await update('notesV2', (l) => [...l, note]);
+    await set('notes', text);
+    return set('noteCurrent', note.id);
+  }
+  await update('notesV2', (l) => {
+    const n = l.find((x) => x.id === target.id);
+    if (!n) return;
+    n.body = appendLine(n.body || '', text);
+    n.tags = tagsOf(`${n.title} ${n.body}`);
+    n.updated = Date.now();
+    if (n.id === MAIN_NOTE) set('notes', n.body);
+  });
 }
 
 // ---------- Tabs and sessions ----------
@@ -762,21 +858,75 @@ async function renderSessions() {
 }
 
 // ---------- Read later ----------
+// "Done" moves a page to the Archive (still searchable) instead of deleting it.
+// Tags come from #words in the note you save with, or the tag button.
 
+let editingTags = null; // id of the page whose tags are being edited
+
+const setReadFilter = async (view, tag) => { if (view !== undefined) await set('readView', view); if (tag !== undefined) await set('readTag', tag); };
+document.querySelectorAll('.read-seg button').forEach((b) => b.addEventListener('click', () => setReadFilter(b.dataset.view)));
+
+async function archivePage(i, archived) {
+  const at = Date.now();
+  await update('readLater', (l) => { const x = l.find((y) => y.id === i.id); if (!x) return; if (archived) x.readAt = at; else delete x.readAt; });
+  if (archived) toast(`Archived “${short(i.title)}”`, { action: { label: 'Undo', run: () => archivePage(i, false) } });
+}
+
+async function saveTags(id, text) {
+  editingTags = null;
+  const tags = [...new Set(text.split(/[\s,]+/).map((t) => t.replace(/^#/, '').toLowerCase()).filter(Boolean))];
+  await update('readLater', (l) => { const x = l.find((y) => y.id === id); if (!x) return; if (tags.length) x.tags = tags; else delete x.tags; });
+  renderReadLater();
+}
+
+let readRender = 0;
 async function renderReadLater() {
-  const items = await get('readLater');
+  const mine = ++readRender;
+  const [items, view, wanted] = await Promise.all([get('readLater'), get('readView'), get('readTag')]);
+  if (mine !== readRender) return;
+  const inView = items.filter((i) => (view === 'archive' ? i.readAt : !i.readAt));
+  const tags = [...new Set(inView.flatMap((i) => i.tags || []))].sort();
+  const tag = tags.includes(wanted) ? wanted : null;
+  let list = tag ? inView.filter((i) => i.tags?.includes(tag)) : inView;
+  if (view === 'archive') list = [...list].sort((a, b) => b.readAt - a.readAt);
+
+  document.querySelectorAll('.read-seg button').forEach((b) => {
+    b.setAttribute('aria-selected', String(b.dataset.view === view));
+    const n = b.querySelector('.n');
+    if (n) { const c = items.filter((i) => !i.readAt).length; n.textContent = c ? ` ${c}` : ''; }
+  });
+  const chip = (label, value) => el('button', { class: 'proj-filter', 'aria-pressed': String(tag === value), onclick: () => setReadFilter(undefined, value) }, label);
+  $('#read-tags').replaceChildren(...(tags.length ? [chip('All tags', null), ...tags.map((t) => chip(`#${t}`, t))] : []));
+
   const box = $('#readlater');
-  box.replaceChildren(...items.map((i) =>
-    el('li', {},
+  box.replaceChildren(...list.map((i) =>
+    el('li', { 'data-id': i.id },
       el('span', { class: 'icon-tile' }, siteIcon(i.url, 18)),
       el('div', { class: 'grow' },
         el('a', { class: 'title', href: i.url, title: i.url }, i.title),
         i.note && el('div', { class: 'note-line' }, i.note),
-        el('div', { class: 'sub' }, `${hostOf(i.url)} · ${timeAgo(i.added)}`)),
+        editingTags === i.id
+          ? el('input', {
+            class: 'todo-edit tag-edit', value: (i.tags || []).map((t) => `#${t}`).join(' '), placeholder: '#recipes #work', 'aria-label': 'Tags',
+            onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); if (e.key === 'Escape') { editingTags = null; renderReadLater(); } },
+            onblur: (e) => { if (editingTags === i.id) saveTags(i.id, e.target.value); },
+          })
+          : el('div', { class: 'sub' }, `${hostOf(i.url)} · ${i.readAt ? `read ${timeAgo(i.readAt)}` : timeAgo(i.added)}`,
+            ...(i.tags || []).map((t) => el('button', { class: 'proj', onclick: () => setReadFilter(undefined, t) }, `#${t}`)))),
       el('span', { class: 'row-actions' },
-        iconBtn('check', 'Done, remove from the list', () => withUndo('readLater', (l) => l.filter((x) => x.id !== i.id), () => `Removed “${short(i.title)}” from Read later`))))));
-  $('#rl-count').textContent = items.length ? plural(items.length, 'page') : '';
-  if (!items.length) box.append(empty('Your reading list is empty.', 'Save pages from the toolbar button, the right-click menu, or Alt+Shift+S.'));
+        iconBtn('tag', 'Tags', () => { editingTags = i.id; renderReadLater(); }),
+        i.readAt
+          ? iconBtn('undo', 'Back to your reading list', () => archivePage(i, false))
+          : iconBtn('check', 'Done: move to the archive', () => archivePage(i, true)),
+        i.readAt && iconBtn('trash', 'Delete', () => withUndo('readLater', (l) => l.filter((x) => x.id !== i.id), () => `Deleted “${short(i.title)}”`))))));
+  const editor = box.querySelector('.tag-edit');
+  if (editor) { editor.focus(); editor.setSelectionRange(editor.value.length, editor.value.length); }
+  $('#rl-count').textContent = list.length ? plural(list.length, 'page') : '';
+  if (!list.length) {
+    box.append(view === 'archive'
+      ? empty('Nothing archived yet.', 'Pages you mark as done land here, so you can find them again.')
+      : empty('Your reading list is empty.', 'Save pages from the toolbar button, the right-click menu, or Alt+Shift+S. Add #tags in the note.'));
+  }
 }
 
 // ---------- Snoozed tabs ----------
@@ -1064,42 +1214,58 @@ async function focusTab(tab) {
 }
 const openUrl = (url) => { location.href = url; };
 
+// One search across everything. Every word has to appear (any order);
+// titles and word starts rank higher. "#tag" finds tagged notes, pages and tasks.
 async function runSearch() {
   const q = searchEl.value.trim();
   if (!q) { resultsEl.hidden = true; results = []; return; }
-  const ql = q.toLowerCase();
-  const hit = (...fields) => fields.some((f) => f?.toLowerCase().includes(ql));
 
-  const [tabs, saved, links, bookmarks, me, snoozed, todos, sessions, focus, zen] = await Promise.all([
-    chrome.tabs.query({}), get('readLater'), get('quickLinks'), chrome.bookmarks.search(q), chrome.tabs.getCurrent(),
-    get('snoozed'), get('todos'), get('sessions'), get('focus'), get('zen'),
+  const [tabs, saved, links, bookmarks, me, snoozed, todos, sessions, focus, zen, notes] = await Promise.all([
+    chrome.tabs.query({}), get('readLater'), get('quickLinks'), chrome.bookmarks.search(q.replace(/#/g, '')).catch(() => []), chrome.tabs.getCurrent(),
+    get('snoozed'), get('todos'), get('sessions'), get('focus'), get('zen'), get('notesV2'),
   ]);
   if (searchEl.value.trim() !== q) return; // you kept typing; a newer search is coming
 
   const commands = matchCommands(q, { focusActive: focus.active, zen, sessions }).map((c) => ({
     kind: c.id === 'help' ? 'Try' : 'Do', title: c.title, hint: c.hint, command: c, go: () => runCommand(c),
   }));
+  const tagText = (tags) => (tags || []).map((t) => `#${t}`).join(' ');
+  const firstWord = q.toLowerCase().split(/\s+/)[0];
+  const snippet = (body) => { // the line of a note where your search shows up
+    const lines = (body || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    return (lines.find((l) => l.toLowerCase().includes(firstWord)) || lines[0] || '').slice(0, 70);
+  };
 
+  const items = [
+    ...tabs.filter((t) => t.id !== me?.id)
+      .map((t) => ({ kind: 'Tab', title: t.title, fields: [t.url], url: t.url, weight: 1.2, go: () => focusTab(t) })),
+    ...todos.filter((t) => !t.done)
+      .map((t) => ({ kind: 'Task', title: t.text, fields: [t.project && `#${t.project}`], hint: [t.due && fmtDue(t.due).label, t.project && `#${t.project}`].filter(Boolean).join(' · '), task: t, go: () => showTask(t) })),
+    ...notes.map((n) => ({ kind: 'Note', title: noteName(n), fields: [n.body, tagText(n.tags)], hint: snippet(n.body), note: n, go: () => showNote(n) })),
+    ...saved.map((i) => ({ kind: i.readAt ? 'Archived' : 'Saved', title: i.title, fields: [i.url, i.note, tagText(i.tags)], url: i.url, weight: i.readAt ? 0.8 : 1, go: () => openUrl(i.url) })),
+    ...links.map((l) => ({ kind: 'Link', title: l.title || hostOf(l.url), fields: [l.url], url: l.url, go: () => openUrl(l.url) })),
+    ...snoozed.map((i) => ({ kind: 'Snoozed', title: i.title, fields: [i.url], url: i.url, go: () => { removeSnoozed(i.id); openUrl(i.url); } })),
+    ...sessions.map((s) => ({ kind: 'Window', title: s.name, fields: [], hint: plural(s.tabs.length, 'tab'), go: () => restoreSession(s) })),
+    ...sessions.flatMap((s) => s.tabs.map((t) => ({ kind: 'In window', title: t.title || t.url, fields: [t.url, s.name], url: t.url, weight: 0.7, go: () => openUrl(t.url) }))),
+    ...bookmarks.filter((b) => b.url)
+      .map((b) => ({ kind: 'Bookmark', title: b.title || b.url, fields: [b.url], url: b.url, weight: 0.9, go: () => openUrl(b.url) })),
+  ];
   results = [
     ...commands,
-    ...todos.filter((t) => hit(t.text, t.project)).slice(0, 4)
-      .map((t) => ({ kind: 'Task', title: t.text, hint: [t.due && fmtDue(t.due).label, t.project && `#${t.project}`].filter(Boolean).join(' · '), task: t, go: () => showTask(t) })),
-    ...tabs.filter((t) => t.id !== me?.id && hit(t.title, t.url)).slice(0, 6)
-      .map((t) => ({ kind: 'Tab', title: t.title, url: t.url, go: () => focusTab(t) })),
-    ...links.filter((l) => hit(l.title, l.url)).slice(0, 3)
-      .map((l) => ({ kind: 'Link', title: l.title || hostOf(l.url), url: l.url, go: () => openUrl(l.url) })),
-    ...saved.filter((i) => hit(i.title, i.url, i.note)).slice(0, 4)
-      .map((i) => ({ kind: 'Saved', title: i.title, url: i.url, go: () => openUrl(i.url) })),
-    ...snoozed.filter((i) => hit(i.title, i.url)).slice(0, 3)
-      .map((i) => ({ kind: 'Snoozed', title: i.title, url: i.url, go: () => { removeSnoozed(i.id); openUrl(i.url); } })),
-    ...sessions.filter((s) => hit(s.name)).slice(0, 3)
-      .map((s) => ({ kind: 'Window', title: s.name, hint: plural(s.tabs.length, 'tab'), go: () => restoreSession(s) })),
-    ...bookmarks.filter((b) => b.url).slice(0, 6)
-      .map((b) => ({ kind: 'Bookmark', title: b.title || b.url, url: b.url, go: () => openUrl(b.url) })),
+    ...rank(items, q),
     { kind: 'Web', title: `Search the web for “${q}”`, go: () => chrome.search.query({ text: q, disposition: 'CURRENT_TAB' }) },
   ];
   selected = 0;
   drawResults();
+}
+
+// Open a note picked from search.
+async function showNote(n) {
+  clearSearch();
+  await openNote(n.id);
+  if (await get('zen')) toggleZen();
+  notesEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  notesEl.focus();
 }
 
 function drawResults() {
@@ -1113,7 +1279,7 @@ function drawResults() {
         e.currentTarget.classList.add('sel');
       },
     },
-      r.url ? siteIcon(r.url, 20) : el('span', { class: 'web-icon' }, icon(r.command ? 'play' : r.task ? 'check' : r.kind === 'Window' ? 'layers' : 'search', 18)),
+      r.url ? siteIcon(r.url, 20) : el('span', { class: 'web-icon' }, icon(r.command ? 'play' : r.task ? 'check' : r.note ? 'note' : r.kind === 'Window' ? 'layers' : 'search', 18)),
       el('span', { class: 't' }, r.title),
       (r.url || r.hint) && el('span', { class: 'u' }, r.url ? hostOf(r.url) : r.hint),
       el('span', { class: 'kind' }, r.kind))));
@@ -1178,8 +1344,8 @@ async function runCommand(c) {
       return toast(`Daily limit set for ${a.domain}.`);
     }
     case 'note': {
-      await withLock('notes', async () => { const cur = await get('notes'); await set('notes', cur.trim() ? `${cur.replace(/\s+$/, '')}\n${a.text}` : a.text); });
-      return toast('Added to your notes.');
+      await appendToNote(a.text);
+      return toast('Added to your note.');
     }
     case 'open': { const s = (await get('sessions')).find((x) => x.id === a.id); if (s) restoreSession(s); return; }
     case 'backup': return downloadBackup();
@@ -1229,9 +1395,12 @@ const renderers = {
   todos: renderTodos,
   todoView: renderTodos,
   todoProject: renderTodos,
-  notes: renderNotes,
+  notesV2: renderNotes,
+  noteCurrent: renderNotes,
   sessions: renderSessions,
   readLater: renderReadLater,
+  readView: renderReadLater,
+  readTag: renderReadLater,
   snoozed: renderSnoozed,
   focus: renderFocus,
   blockedSites: renderSites,

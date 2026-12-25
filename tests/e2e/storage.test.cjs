@@ -76,6 +76,7 @@ test('back up, wipe, restore: identical data; merge; undo', async () => {
       const s = await import('/lib/store.js');
       await s.update('todos', () => [{ id: 't1', text: 'one', done: false }, { id: 't2', text: 'two', done: true }]);
       await s.set('notes', 'my notes');
+      await s.set('notesV2', [{ id: 'n-main', title: '', body: 'my notes', tags: [], pinned: false, created: 1, updated: 1 }, { id: 'n-2', title: 'Recipes', body: 'soup #food', tags: ['food'], pinned: true, created: 2, updated: 2 }]);
       await s.addReadLater({ url: 'https://example.com/a', title: 'A' });
       await s.set('sceneMode', 'night');
     });
@@ -105,11 +106,12 @@ test('back up, wipe, restore: identical data; merge; undo', async () => {
     assert.equal(file.data.notes, 'my notes');
 
     // Merge into changed data: new items added, yours kept.
-    await page.evaluate(() => chrome.storage.local.set({ todos: [{ id: 't1', text: 'one, edited', done: false }, { id: 't9', text: 'new here', done: false }], notes: 'newer notes' }));
+    await page.evaluate(() => chrome.storage.local.set({ todos: [{ id: 't1', text: 'one, edited', done: false }, { id: 't9', text: 'new here', done: false }], notes: 'newer notes', notesV2: [{ id: 'n-main', title: '', body: 'newer notes', tags: [], pinned: false, created: 1, updated: 5 }] }));
     await page.evaluate(async (text) => { const b = await import('/lib/backup.js'); await b.importData(b.parseBackup(text), 'merge'); }, JSON.stringify(file));
-    const merged = await hb.store(page, ['todos', 'notes']);
+    const merged = await hb.store(page, ['todos', 'notes', 'notesV2']);
     assert.deepEqual(merged.todos.map((t) => t.text), ['one, edited', 'new here', 'two']);
-    assert.match(merged.notes, /^newer notes[\s\S]*my notes$/);
+    assert.deepEqual(merged.notesV2.map((n) => [n.id, n.body]), [['n-main', 'newer notes'], ['n-main-backup', 'my notes'], ['n-2', 'soup #food']], 'a note written differently is kept as a copy');
+    assert.equal(merged.notes, 'newer notes', 'the old notes box follows the first note');
 
     // Undo puts back what was there just before the merge.
     page.once('dialog', (d) => d.accept());
@@ -132,13 +134,14 @@ test('upgrading old data keeps everything and leaves a snapshot', async () => {
       await chrome.storage.local.set(old); // what 0.8 stored: no schemaVersion
       return (await import('/lib/migrate.js')).migrate();
     }, old);
-    assert.deepEqual(result, { from: 1, to: 3, migrated: true });
+    assert.deepEqual(result, { from: 1, to: 4, migrated: true });
     const all = await page.evaluate(() => chrome.storage.local.get(null));
     assert.deepEqual(all.todos.map(({ created, ...t }) => t), old.todos);
     assert.equal(all.notes, 'old notes');
-    assert.equal(all.schemaVersion, 3);
+    assert.equal(all.schemaVersion, 4);
+    assert.deepEqual(all.notesV2.map((n) => [n.id, n.body]), [['n-main', 'old notes']], 'the notes box becomes the first note');
     assert.ok(all.todos.every((t) => typeof t.created === 'number'), 'tasks get a created time');
-    assert.deepEqual(all['backup:pre-v3'].data.todos, old.todos);
+    assert.deepEqual(all['backup:pre-v4'].data.todos, old.todos);
     // Running it again does nothing.
     assert.equal((await page.evaluate(async () => (await import('/lib/migrate.js')).migrate())).migrated, false);
     // Bad data is set aside, not deleted.

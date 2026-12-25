@@ -32,7 +32,7 @@ test('dashboard, panels, search, popup and menu', async () => {
     await popup.waitForTimeout(500);
 
     const { schemaVersion } = await hb.store(page, 'schemaVersion');
-    assert.equal(schemaVersion, 3);
+    assert.equal(schemaVersion, 4);
     assert.deepEqual(hb.errors, []);
   } finally { await hb.close(); }
 });

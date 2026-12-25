@@ -17,7 +17,9 @@ More screenshots are in [`docs/screenshots`](docs/screenshots).
 | **Command bar** | Press **Ctrl+K** (⌘K on a Mac) or **/** and type a command into the search box: `add Buy milk tomorrow`, `focus 50`, `stop focus`, `limit reddit.com 15 block`, `note Buy stamps`, `save window Trip`, `open Trip`, `close duplicates`, `group tabs`, `sunset`, `zen`, `back up`. Type `help` to see them all. The search box also finds your tasks and saved windows. |
 | **Quick links** | Starts with YouTube, Gmail, Google, Maps, Drive and Calendar. Click **Add** for more; click **Edit** to remove links or drag them into a new order |
 | **Tabs** | Close duplicate tabs, group tabs by site, save a whole window as a named session and reopen it later |
-| **Read later** | Save pages with an optional note from the toolbar popup, the right-click menu, or **Alt+Shift+S** |
+| **Notes** | Keep as many notes as you like; the tabs above the editor switch between them, **+** starts a new one. Give a note a title, or its first line names it. Write **#tags** anywhere in a note and click one to find everything with that tag. Pin a note to keep it first. Deleting can be undone. Your notes from 1.1 become the first note. |
+| **Read later** | Save pages with an optional note from the toolbar popup, the right-click menu, or **Alt+Shift+S**. Put **#tags** in the note (*great read #recipes*) or add them with the tag button, then filter by tag. **Done** moves a page to the **Archive**, where you can still find it, bring it back or delete it. |
+| **One search** | The search box looks through open tabs, tasks, notes (titles, text and tags), saved and archived pages, quick links, snoozed tabs, saved windows and the pages inside them, and bookmarks. Every word you type has to appear (in any order), and title matches come first. Search **#travel** to see everything tagged travel. |
 | **Snooze tabs** | Done with a tab for now? Snooze it from the toolbar popup (moon button) or right-click → *Snooze this tab*. It closes and reopens when you choose: in an hour, later today, this evening, tomorrow, this weekend, next week, or any date and time. You get a notification when it's back. See and cancel snoozed tabs on the dashboard; they also show up in search. |
 | **Time report** | The Time panel switches between **Today** and **Week**. Week shows your total, a daily average, how it compares with last week, a bar for each day (hover for that day's total and top site), and your top sites for the week. |
 | **Daily limits** | Set a daily limit for any site (hover a site in the Time panel and click the target icon, or *Set a daily limit*). You see progress against it, get a notification when 10 minutes are left and another when time's up. Tick *Block it when I reach the limit* and the site shows a "done for today" page until midnight. In a pinch, *10 more minutes* takes you straight back to the page you were on. |
@@ -87,6 +89,8 @@ lib/backup.js      Back up to a file and restore (merge or replace)
 lib/goals.js       Daily limits: progress, alerts, and blocking until midnight
 lib/tasks.js       Tasks in plain words: dates, #projects, repeats, and the Today/Upcoming/All views
 lib/commands.js    Commands typed in the search box ("focus 25", "add …", "help")
+lib/notes.js       Several notes: names, #tags, order
+lib/search.js      One search across everything: matching every word and ranking results
 lib/tabs.js        Duplicates, grouping, saved sessions
 lib/snooze.js      Tab snoozing: the preset times, saving a snoozed tab, reopening it when it's due
 lib/focus.js       Starting/stopping focus mode and the site-blocking rules

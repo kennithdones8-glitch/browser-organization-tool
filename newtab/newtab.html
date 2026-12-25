@@ -74,7 +74,13 @@
 
       <section class="panel glass">
         <header><h2><svg data-icon="note"></svg>Notes</h2><span class="meta" id="notes-status"></span></header>
-        <textarea id="notes" placeholder="A scratchpad for anything. Saves as you type." aria-label="Notes"></textarea>
+        <div id="note-tabs" class="note-tabs" role="tablist" aria-label="Your notes"></div>
+        <input id="note-title" class="note-title" placeholder="Title" aria-label="Note title" autocomplete="off">
+        <textarea id="notes" placeholder="Anything at all. Saves as you type. Add #tags to find it later." aria-label="Note"></textarea>
+        <div class="note-foot">
+          <span id="note-tags" class="note-tags"></span>
+          <span class="note-actions"></span>
+        </div>
       </section>
     </div>
 
@@ -98,8 +104,16 @@
       </section>
 
       <section class="panel glass">
-        <header><h2><svg data-icon="bookmark"></svg>Read later</h2><span class="meta" id="rl-count"></span></header>
+        <header>
+          <h2><svg data-icon="bookmark"></svg>Read later</h2>
+          <div class="seg time-seg read-seg" role="tablist" aria-label="Which pages">
+            <button type="button" role="tab" data-view="unread">To read<span class="n"></span></button>
+            <button type="button" role="tab" data-view="archive">Archive</button>
+          </div>
+        </header>
+        <div id="read-tags" class="todo-projects"></div>
         <ul id="readlater" class="list"></ul>
+        <div class="todo-foot"><span class="meta" id="rl-count"></span></div>
       </section>
     </div>
 

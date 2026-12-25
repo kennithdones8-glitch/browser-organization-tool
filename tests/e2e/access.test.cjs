@@ -47,10 +47,11 @@ test('removing things can be undone', async () => {
     // Read later, sessions and quick links work the same way.
     await page.evaluate(async () => (await import('/lib/store.js')).addReadLater({ url: 'https://example.com/x', title: 'Saved' }));
     await page.hover('#readlater li');
-    await page.click('#readlater [aria-label="Done, remove from the list"]');
+    await page.click('#readlater [aria-label^="Done"]'); // archives it (1.2)
     await page.click('.toast >> text=Undo');
     await page.waitForTimeout(300);
-    assert.equal((await hb.store(page, 'readLater')).readLater.length, 1);
+    const { readLater } = await hb.store(page, 'readLater');
+    assert.deepEqual([readLater.length, readLater[0].readAt], [1, undefined]);
   } finally { await hb.close(); }
 });
 
