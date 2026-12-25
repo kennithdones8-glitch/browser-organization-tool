@@ -16,6 +16,7 @@ More screenshots are in [`docs/screenshots`](docs/screenshots).
 | **Tasks** | Type tasks in plain words: *Call mom tomorrow #home*, *Report fri #work*, *Pay rent every month*, *Dentist next tue*, *Taxes apr 15*. A line under the box shows what Homebase understood. **Today** shows undated, due and overdue tasks; **Upcoming** shows what's scheduled, by day; **All** shows everything. Click a #project to see only that project (new tasks then join it). Click a task to edit it, or the clock button to pick a date. Ticking off a repeating task brings back the next one. Dates are only read from the end, so *Watch Friday Night Lights* stays as it is. |
 | **Places and seasons** | In the scene menu (top right), pick a **place**: the forest lake or a coast with sea cliffs and a lighthouse (its beam sweeps after dark). Pick a **season**, or leave it on Auto to follow the date: blossoms in spring, golden trees and falling leaves in autumn, snow in winter. If your weather city is south of the equator, Auto flips the seasons. |
 | **Customize** | Scene menu → *Customize layout & colors…* (or type `customize`). Drag panels by their title bar or use their arrows to move them between the three columns, hide the ones you don't use (bring them back from the Hidden row), pick an accent color, and choose clear, normal or solid panels. *Reset layout* goes back to the standard columns, with undo. Press Esc or Done when finished. |
+| **Sync** | Optional, off until you turn it on: scene menu → *Sync between computers…* (or type `sync`). **Settings** (quick links, limits, blocked sites, layout, colors, scene, weather city) go through your Chrome account. **Everything** (tasks, notes, saved pages, windows, history too) goes through a folder that Google Drive, OneDrive, Dropbox or iCloud already syncs: pick the same folder on each computer. Changes merge item by item. The newest edit wins and deleted items stay deleted. Folder sync runs while a Homebase tab is open, and *Undo first sync* puts back what you had before. |
 | **Command bar** | Press **Ctrl+K** (⌘K on a Mac) or **/** and type a command into the search box: `add Buy milk tomorrow`, `focus 50`, `stop focus`, `limit reddit.com 15 block`, `note Buy stamps`, `save window Trip`, `open Trip`, `close duplicates`, `group tabs`, `sunset`, `zen`, `back up`. Type `help` to see them all. The search box also finds your tasks and saved windows. |
 | **Quick links** | Starts with YouTube, Gmail, Google, Maps, Drive and Calendar. Click **Add** for more; click **Edit** to remove links or drag them into a new order |
 | **Tabs** | Close duplicate tabs, group tabs by site, save a whole window as a named session and reopen it later |
@@ -56,7 +57,7 @@ To update: get the new code (`git pull`, or download the ZIP again into the same
 - **Notifications**: the "your snoozed tab is back" message, and daily-limit alerts.
 - **Favicon**: site icons come from Chrome's own icon store, on your computer, for sites in your history. Sites Chrome has no icon for show a colored letter. If you'd rather see real icons for those too, turn on *Get missing icons from Google* in the scene menu; Google then sees the address of each of those sites.
 
-Everything you save is stored **only on this computer** (`chrome.storage.local`). The one outside request: site icons are loaded from Google's public favicon service, which receives just the site's address (like `https://youtube.com`), never full page URLs or your data. To turn that off, make `faviconUrl` in `lib/store.js` return `''`, and colored letters are shown instead.
+Everything you save is stored **on this computer** (`chrome.storage.local`). It leaves only in the ways you choose: weather lookups (the city you pick), Google site icons (if you turn that on), and sync (if you turn it on, below). There is no Homebase server.
 
 ## About the background
 
@@ -96,6 +97,9 @@ lib/notes.js       Several notes: names, #tags, order
 lib/search.js      One search across everything: matching every word and ranking results
 lib/analytics.js   Day summaries and the weekly review (lib/analytics-store.js saves them)
 lib/layout.js      Panel layout (columns, hidden panels), accent colors and glass strength
+lib/sync-core.js   Sync's merging rules: the change journal, newest-wins, deletions
+lib/sync-chrome.js Settings sync through your Chrome account, and the change journal (background)
+lib/sync-file.js   Sync through a file in a folder you choose (dashboard page)
 lib/tabs.js        Duplicates, grouping, saved sessions
 lib/snooze.js      Tab snoozing: the preset times, saving a snoozed tab, reopening it when it's due
 lib/focus.js       Starting/stopping focus mode and the site-blocking rules
@@ -116,14 +120,15 @@ icons/             Toolbar and store icons
 ## Ideas for next steps
 
 - A tomorrow forecast on hover over the weather chip
-- Sync across computers (`chrome.storage.sync`, with limited space)
 - Snooze a whole window, or repeat a snooze ("every Monday morning")
 - Different limits for weekdays and weekends
 - Tags and folders for Read later
 
 ## Your data: the fine print
 
-- Everything stays in your browser (`chrome.storage.local`). Nothing is sent anywhere except the weather lookups and site icons described above.
+- Everything stays in your browser (`chrome.storage.local`). Nothing is sent anywhere except the weather lookups, the optional Google site icons, and the optional sync described here.
+- **Sync, if you turn it on.** Settings go through your Chrome account's own sync (Google stores them as part of your Chrome data, the same as your bookmarks). The sync folder holds a plain-text copy of your lists, notes, settings and history in `homebase-sync.json`; whoever can open that folder (and your cloud drive's company) can read it. Turning sync off stops it; the file stays until you delete it.
+- How sync merges: every change notes when it happened. When copies meet, each item's newest version wins, and an item deleted after its last change stays deleted (deletions are remembered for 30 days). Per-day numbers like time history keep the larger value. Things deleted before you turned sync on aren't known as deleted, so the first sync can bring them back from the other computer; the first sync can be undone from the Sync window.
 - Homebase records a data version. When an update needs your data in a new shape, it converts it once and keeps a snapshot of what you had first (the last two are kept).
 - If stored data is ever damaged, Homebase sets it aside (as `quarantine:<name>`) and starts that panel fresh instead of crashing. Nothing is deleted.
 - A backup file contains your lists, notes, settings and two weeks of time history, in plain JSON. Keep it somewhere private.

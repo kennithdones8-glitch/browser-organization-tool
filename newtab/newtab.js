@@ -14,6 +14,9 @@ import { rank } from '../lib/search.js';
 import { PANELS, normalizeLayout, movePanel, placePanel, hidePanel, showPanel, findPanel, ACCENTS, GLASS } from '../lib/layout.js';
 import { weekReview, change, addDays } from '../lib/analytics.js';
 import { countTask, rollup } from '../lib/analytics-store.js';
+import { FILE_KEYS } from '../lib/sync-core.js';
+import { syncSettings } from '../lib/sync-chrome.js';
+import { syncNow, chooseFolder, reconnect, disconnectFolder, folderAccess } from '../lib/sync-file.js';
 import { parseTask, describe, fmtDue, nextDue, taskView, projectsOf, REPEAT_LABEL } from '../lib/tasks.js';
 import { matchCommands } from '../lib/commands.js';
 import { migrate, getSnapshot, restoreSnapshot } from '../lib/migrate.js';
@@ -145,6 +148,7 @@ async function renderSceneMenu() {
     el('hr'),
     await placeSection(),
     el('button', { role: 'menuitem', onclick: () => { closeSceneMenu(); setCustomizing(true); } }, icon('panels', 17), 'Customize layout & colors…'),
+    el('button', { role: 'menuitem', onclick: () => { closeSceneMenu(); openSync(); } }, icon('repeat', 17), 'Sync between computers…'),
     el('hr'),
     await weatherSection(),
     el('hr'),
@@ -1481,6 +1485,124 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && document.body.classList.contains('customizing') && !e.target.closest('input, textarea')) setCustomizing(false);
 });
 
+// ---------- Sync between computers (off until you turn it on) ----------
+
+const syncEl = $('#sync');
+let syncChoice = null; // {differs} while asking which settings to keep
+let syncBusy = false;
+
+async function openSync() {
+  syncChoice = null;
+  await renderSync();
+  if (!syncEl.open) syncEl.showModal();
+}
+syncEl.addEventListener('click', (e) => { if (e.target === syncEl) syncEl.close(); });
+
+const ago = (t) => (t ? timeAgo(t) : 'not yet');
+const bg = (msg) => chrome.runtime.sendMessage({ type: 'sync', ...msg });
+
+async function turnOnChrome(use) {
+  syncBusy = true; renderSync();
+  const r = await bg({ op: 'chromeEnable', use });
+  syncBusy = false; syncChoice = null;
+  if (r?.error) toast(r.error, { error: true }); else toast('Settings sync is on.');
+  renderSync();
+}
+
+async function syncFolderNow(fn = () => syncNow()) {
+  syncBusy = true; renderSync();
+  try {
+    const r = await fn();
+    if (r) toast(r.changed.length ? `Synced. Brought in changes to your ${r.changed.map((k) => SYNC_NAMES[k] || k).join(', ')}.` : 'Synced. Everything was already up to date.');
+  } catch (e) {
+    if (e?.name !== 'AbortError') toast(`Couldn't sync: ${e.message || e}`, { error: true }); // AbortError: you closed the folder picker
+  }
+  syncBusy = false;
+  renderSync();
+}
+const SYNC_NAMES = {
+  quickLinks: 'quick links', todos: 'tasks', sessions: 'saved windows', readLater: 'saved pages', snoozed: 'snoozed tabs', timeGoals: 'daily limits',
+  notesV2: 'notes', focusLog: 'focus history', timeStats: 'time history', dayLog: 'day summaries', taskLog: 'task counts', blockedSites: 'blocked sites',
+  layout: 'layout', theme: 'colors', scenePlace: 'scene', sceneSeason: 'season', sceneMode: 'scene', weatherSettings: 'weather city', googleIcons: 'site icon setting',
+  openOnStartup: 'startup setting', historyDays: 'history setting',
+};
+
+async function renderSync() {
+  const [s, access, undo] = await Promise.all([syncSettings(), folderAccess().catch(() => 'missing'), getSnapshot('pre-sync')]);
+  const canPick = 'showDirectoryPicker' in window;
+
+  const chromePart = s.chrome
+    ? [el('p', {}, el('strong', {}, 'On.'), ` Last synced ${ago(s.lastChrome)}.`),
+      el('div', { class: 'sync-actions' }, el('button', { class: 'quiet small', onclick: async () => { await bg({ op: 'chromeDisable' }); renderSync(); } }, 'Turn off'))]
+    : syncChoice
+      ? [el('p', {}, `Your Chrome account already has Homebase settings from another computer, and ${syncChoice.differs.length === 1 ? 'one of them differs' : `${syncChoice.differs.length} of them differ`} from this one (${syncChoice.differs.map((k) => SYNC_NAMES[k] || k).join(', ')}). Which should win?`),
+        el('div', { class: 'sync-actions' },
+          el('button', { class: 'primary small', disabled: syncBusy, onclick: () => turnOnChrome('theirs') }, 'Use the other computer’s'),
+          el('button', { class: 'small', disabled: syncBusy, onclick: () => turnOnChrome('mine') }, 'Use this computer’s'),
+          el('button', { class: 'quiet small', onclick: () => { syncChoice = null; renderSync(); } }, 'Cancel'))]
+      : [el('div', { class: 'sync-actions' }, el('button', {
+        class: 'primary small', disabled: syncBusy,
+        onclick: async () => {
+          const st = await bg({ op: 'chromeStatus' });
+          if (st?.differs?.length) { syncChoice = st; renderSync(); } else turnOnChrome('mine');
+        },
+      }, 'Turn on'))];
+
+  const folderPart = !s.folder
+    ? [el('div', { class: 'sync-actions' }, el('button', { class: 'primary small', disabled: syncBusy || !canPick, onclick: () => syncFolderNow(chooseFolder) }, 'Choose a folder…')),
+      !canPick && el('p', { class: 'time-sub' }, 'This browser can’t give Homebase a folder. Chrome and Edge on a computer can.')]
+    : [el('p', {}, el('strong', {}, `“${s.folderName}”.`), ` Last synced ${ago(s.lastFolder)}.`),
+      el('div', { class: 'sync-actions' },
+        access === 'granted'
+          ? el('button', { class: 'primary small', disabled: syncBusy, onclick: () => syncFolderNow() }, syncBusy ? 'Syncing…' : 'Sync now')
+          : el('button', { class: 'primary small', disabled: syncBusy, onclick: () => syncFolderNow(reconnect) }, 'Reconnect'),
+        el('button', { class: 'quiet small', onclick: async () => { await disconnectFolder(); renderSync(); } }, 'Disconnect'))];
+
+  syncEl.replaceChildren(
+    el('header', { class: 'review-head' },
+      el('div', {},
+        el('h2', { id: 'sync-title' }, 'Sync between computers'),
+        el('div', { class: 'time-sub' }, 'Optional. Nothing goes to any Homebase server; there isn’t one.')),
+      el('div', { class: 'review-nav' }, iconBtn('x', 'Close', () => syncEl.close()))),
+    el('div', { class: 'review-cards sync-cards' },
+      el('article', { class: 'review-card' },
+        el('h3', {}, icon('globe', 14), 'Settings, through your Chrome account'),
+        el('p', { class: 'time-sub' }, 'Quick links, daily limits, blocked sites, layout and colors, scene and weather city. Works when you’re signed in to Chrome with sync on. Chrome keeps these small, so notes and lists go through a folder instead.'),
+        ...chromePart.filter(Boolean)),
+      el('article', { class: 'review-card' },
+        el('h3', {}, icon('layers', 14), 'Everything, through a folder'),
+        el('p', { class: 'time-sub' }, 'Pick a folder that Google Drive, OneDrive, Dropbox or iCloud already syncs, and do the same on your other computer. Homebase keeps a file called homebase-sync.json there. The newest change to each item wins, and deleted items stay deleted. It syncs while a Homebase tab is open.'),
+        ...folderPart.filter(Boolean))),
+    s.error && el('p', { class: 'sync-error', role: 'alert' }, s.error),
+    el('footer', { class: 'review-foot' },
+      el('span', {}, 'The sync file is plain text. Anyone who can open that folder can read it.'),
+      undo && el('button', {
+        class: 'quiet small', title: `Put back your data from ${new Date(undo.at).toLocaleString()}, just before syncing first brought in changes`,
+        onclick: async () => {
+          if (!confirm('Undo the first sync? Sync is turned off, and your data goes back to how it was just before it.')) return;
+          await bg({ op: 'chromeDisable' });
+          await disconnectFolder();
+          await restoreSnapshot('pre-sync');
+          await chrome.storage.local.remove('backup:pre-sync');
+          await chrome.runtime.sendMessage({ type: 'reconcile' }).catch(() => {});
+          toast('Undone. Sync is off, and your data is back to how it was.');
+          renderSync();
+        },
+      }, icon('undo', 14), 'Undo first sync')));
+}
+
+// Keep the folder in step while this page is open: at start, a few seconds
+// after you change something, every two minutes, and when you come back to the tab.
+// Time history changes every minute; it rides along with the regular sync instead.
+const FILE_SYNCED = new Set(FILE_KEYS.filter((k) => !['timeStats', 'dayLog'].includes(k)));
+const syncSoon = debounce(() => syncNow().catch(() => {}), 4000);
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || 'sync:journal' in changes) return; // changes that came from syncing
+  if (Object.keys(changes).some((k) => FILE_SYNCED.has(k))) syncSettings().then((s) => s.folder && syncSoon());
+});
+setInterval(() => { if (!document.hidden) syncNow().catch(() => {}); }, 2 * 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow().catch(() => {}); });
+
 // ---------- Weekly review ----------
 // Cards for the 7 days ending `reviewEnd`, compared with the week before.
 // The arrows step back through older weeks, as far as your history goes.
@@ -1616,6 +1738,7 @@ async function runCommand(c) {
     case 'backup': return downloadBackup();
     case 'review': return openReview();
     case 'customize': return setCustomizing(true);
+    case 'sync': return openSync();
   }
 }
 
@@ -1680,6 +1803,7 @@ const renderers = {
   sceneMode: renderSceneMode,
   scenePlace: renderPlace,
   layout: renderLayout,
+  'sync:settings': () => syncEl.open && renderSync(),
   theme: renderTheme,
   sceneSeason: renderPlace,
   weatherSettings: () => { renderWeather(); renderPlace(); },
@@ -1710,5 +1834,6 @@ renderClock();
 })();
 renderTabStats();
 await migrate().catch(console.error); // usually already done by the background; this is just in case
+syncNow().catch(() => {}); // bring in changes from your other computers (only if a sync folder is set up)
 Object.entries(renderers).forEach(([key, r]) => !['sceneMode', 'scenePlace', 'sceneSeason', 'weather', 'googleIcons'].includes(key) && r());
 updateWeather();

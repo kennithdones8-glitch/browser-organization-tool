@@ -6,6 +6,7 @@ import { migrate } from './lib/migrate.js';
 import { refreshWeather } from './lib/weather.js';
 import { checkGoals } from './lib/goals.js';
 import { rollup } from './lib/analytics-store.js';
+import { onLocalChange, onSyncChange, chromeStatus, enableChrome, disableChrome, reconcileChrome } from './lib/sync-chrome.js';
 import { wakeTime, snoozeTab, closeTab, wakeDue, PRESET_LABELS } from './lib/snooze.js';
 
 // ---------- Setup ----------
@@ -40,7 +41,7 @@ async function seedLinks() {
 
 // Upgrade stored data first (see lib/migrate.js), then put Chrome's block
 // rules and timers back in line with it. Runs every time the worker wakes.
-const ready = migrate().catch(console.error).then(() => serial(reconcileFocus)).then(() => serial(rollup));
+const ready = migrate().catch(console.error).then(() => serial(reconcileFocus)).then(() => serial(rollup)).then(() => reconcileChrome().catch(console.error));
 
 chrome.runtime.onInstalled.addListener(async () => {
   setup();
@@ -148,6 +149,11 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg?.type === 'checkGoals') { serial(checkGoals).then(() => reply(true)); return true; }
   if (msg?.type === 'reconcile') { serial(reconcileFocus); serial(checkGoals).then(() => reply(true)); return true; }
+  if (msg?.type === 'sync') {
+    const ops = { chromeStatus, chromeEnable: () => enableChrome(msg.use), chromeDisable: disableChrome };
+    Promise.resolve(ops[msg.op]?.()).then((r) => reply(r ?? true), (e) => reply({ error: String(e?.message || e) }));
+    return true;
+  }
   if (msg?.type !== 'snooze') return;
   (async () => {
     const tab = await chrome.tabs.get(msg.tabId);
@@ -235,3 +241,11 @@ chrome.tabs.onActivated.addListener(track);
 chrome.tabs.onUpdated.addListener((_id, change, tab) => { if ((change.url || 'audible' in change) && tab.active) track(); });
 chrome.windows.onFocusChanged.addListener(track);
 chrome.idle.onStateChanged.addListener(track);
+
+// ---------- Sync (off unless you turn it on; see lib/sync-chrome.js) ----------
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local') onLocalChange(changes).catch(console.error);
+  if (area === 'sync') onSyncChange(changes).catch(console.error);
+});
+
