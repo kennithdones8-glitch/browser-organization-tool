@@ -33,6 +33,7 @@ test('isValid checks the kind of value each key holds', () => {
   assert.ok(!isValid('notes', 42));
   assert.ok(isValid('weather', null));
   assert.ok(isValid('weather', { kind: 'rain' }));
+  assert.ok(isValid('todoProject', 'work'), 'a null default accepts any kind of value');
   assert.ok(!isValid('openOnStartup', 'yes'));
   assert.ok(isValid('somethingUnknown', 'anything'));
 });

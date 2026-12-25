@@ -132,12 +132,13 @@ test('upgrading old data keeps everything and leaves a snapshot', async () => {
       await chrome.storage.local.set(old); // what 0.8 stored: no schemaVersion
       return (await import('/lib/migrate.js')).migrate();
     }, old);
-    assert.deepEqual(result, { from: 1, to: 2, migrated: true });
+    assert.deepEqual(result, { from: 1, to: 3, migrated: true });
     const all = await page.evaluate(() => chrome.storage.local.get(null));
-    assert.deepEqual(all.todos, old.todos);
+    assert.deepEqual(all.todos.map(({ created, ...t }) => t), old.todos);
     assert.equal(all.notes, 'old notes');
-    assert.equal(all.schemaVersion, 2);
-    assert.deepEqual(all['backup:pre-v2'].data.todos, old.todos);
+    assert.equal(all.schemaVersion, 3);
+    assert.ok(all.todos.every((t) => typeof t.created === 'number'), 'tasks get a created time');
+    assert.deepEqual(all['backup:pre-v3'].data.todos, old.todos);
     // Running it again does nothing.
     assert.equal((await page.evaluate(async () => (await import('/lib/migrate.js')).migrate())).migrated, false);
     // Bad data is set aside, not deleted.

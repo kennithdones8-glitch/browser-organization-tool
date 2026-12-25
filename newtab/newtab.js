@@ -9,6 +9,8 @@ import { mountScene } from '../lib/scene.js';
 import { MODES, rgba } from '../lib/sky-time.js';
 import { fmtWake, removeSnoozed } from '../lib/snooze.js';
 import { goalStatus } from '../lib/goals.js';
+import { parseTask, describe, fmtDue, nextDue, taskView, projectsOf, REPEAT_LABEL } from '../lib/tasks.js';
+import { matchCommands } from '../lib/commands.js';
 import { migrate, getSnapshot, restoreSnapshot } from '../lib/migrate.js';
 import { exportData, backupFileName, parseBackup, summarize, importData } from '../lib/backup.js';
 import { refreshWeather, sceneWeather, loadSceneWeather, searchPlaces, fmtTemp, defaultUnits, WEATHER_ICON } from '../lib/weather.js';
@@ -474,33 +476,186 @@ $('#link-form').addEventListener('submit', async (e) => {
 });
 
 // ---------- To-do ----------
+// Tasks understand plain words: "Call mom tomorrow #home", "Pay rent every
+// month" (see lib/tasks.js). Today shows undated, due and overdue tasks;
+// Upcoming shows what's scheduled later; All shows everything.
 
-async function renderTodos() {
-  const todos = await get('todos');
+let editingTask = null; // id of the task whose text is being edited
+let flashTask = null;   // id of a task to highlight (picked from search)
+
+const todoHint = $('#todo-hint');
+const todoInput = $('#todo-form').text;
+
+todoInput.addEventListener('input', () => {
+  const parsed = parseTask(todoInput.value);
+  const text = todoInput.value.trim() ? describe(parsed) : '';
+  todoHint.textContent = text;
+  todoHint.hidden = !text;
+});
+
+function dueChip(t) {
+  if (!t.due) return null;
+  const d = fmtDue(t.due);
+  return el('span', { class: `due ${t.done ? '' : d.state}`, title: new Date(t.due + 'T12:00').toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) },
+    icon('clock', 12), d.label);
+}
+
+async function setTodoFilter(view, project) {
+  if (view !== undefined) await set('todoView', view);
+  if (project !== undefined) await set('todoProject', project);
+}
+
+function taskRow(t) {
   const save = (fn) => update('todos', fn);
-  $('#todos').replaceChildren(...todos.map((t) =>
-    el('li', { class: 'todo' + (t.done ? ' done' : '') },
-      el('button', {
-        class: 'check', title: t.done ? 'Mark as not done' : 'Mark as done', 'aria-pressed': String(t.done),
-        onclick: () => save((ts) => { ts.find((x) => x.id === t.id).done = !t.done; }),
-      }, icon('check', 13)),
-      el('span', { class: 'grow title' }, t.text),
-      el('span', { class: 'row-actions' },
-        iconBtn('trash', 'Delete task', () => withUndo('todos', (ts) => ts.filter((x) => x.id !== t.id), () => `Deleted “${short(t.text)}”`))))));
-  const open = todos.filter((t) => !t.done).length;
-  $('#todo-count').textContent = todos.length ? (open ? `${open} to go` : 'All done') : '';
+  const date = el('input', {
+    type: 'date', class: 'todo-date', value: t.due || '', tabindex: '-1', 'aria-hidden': 'true',
+    onchange: (e) => save((ts) => { const x = ts.find((y) => y.id === t.id); if (!x) return; if (e.target.value) x.due = e.target.value; else delete x.due; }),
+  });
+  const title = editingTask === t.id
+    ? el('input', {
+      class: 'todo-edit', value: t.text, 'aria-label': 'Edit task',
+      onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); if (e.key === 'Escape') { editingTask = null; renderTodos(); } },
+      onblur: (e) => { if (editingTask === t.id) saveEdit(t.id, e.target.value); },
+    })
+    : el('span', {
+      class: 'grow title', tabindex: '0', role: 'button', title: 'Click to edit',
+      onclick: () => { editingTask = t.id; renderTodos(); },
+      onkeydown: (e) => { if (e.key === 'Enter') { editingTask = t.id; renderTodos(); } },
+    }, t.text);
+  const meta = (t.due || t.project || t.repeat) && el('div', { class: 'todo-meta' },
+    dueChip(t),
+    t.repeat && el('span', { class: 'rep', title: REPEAT_LABEL[t.repeat] }, icon('repeat', 12), REPEAT_LABEL[t.repeat]),
+    t.project && el('button', { class: 'proj', title: `Show only #${t.project}`, onclick: () => setTodoFilter(undefined, t.project) }, `#${t.project}`));
+  return el('li', { class: 'todo' + (t.done ? ' done' : '') + (flashTask === t.id ? ' flash' : ''), 'data-id': t.id },
+    el('button', {
+      class: 'check', title: t.done ? 'Mark as not done' : 'Mark as done', 'aria-pressed': String(t.done),
+      onclick: () => toggleTask(t.id),
+    }, icon('check', 13)),
+    el('div', { class: 'grow todo-body' }, title, meta),
+    el('span', { class: 'row-actions' },
+      el('span', { class: 'date-wrap' },
+        iconBtn('clock', t.due ? 'Change the date' : 'Add a date', () => { try { date.showPicker(); } catch { date.focus(); } }), date),
+      iconBtn('trash', 'Delete task', () => withUndo('todos', (ts) => ts.filter((x) => x.id !== t.id), () => `Deleted “${short(t.text)}”`))));
+}
+
+// Ticking off a repeating task brings the next one back, due on its next date.
+// Unticking it again takes that next one away (if you haven't touched it).
+async function toggleTask(id) {
+  await update('todos', (ts) => {
+    const i = ts.findIndex((x) => x.id === id);
+    if (i < 0) return;
+    const t = ts[i];
+    t.done = !t.done;
+    if (t.done) {
+      t.completedAt = Date.now();
+      if (t.repeat) {
+        const next = { id: uid(), text: t.text, done: false, created: Date.now(), due: nextDue(t), repeat: t.repeat };
+        if (t.project) next.project = t.project;
+        t.spawned = next.id;
+        ts.splice(i + 1, 0, next);
+      }
+    } else {
+      delete t.completedAt;
+      const j = t.spawned ? ts.findIndex((x) => x.id === t.spawned && !x.done) : -1;
+      if (j >= 0) ts.splice(j, 1);
+      delete t.spawned;
+    }
+  });
+}
+
+async function saveEdit(id, value) {
+  editingTask = null;
+  const p = parseTask(value);
+  if (!p.text) return renderTodos();
+  await update('todos', (ts) => {
+    const t = ts.find((x) => x.id === id);
+    if (!t) return;
+    t.text = p.text;
+    if (p.due) t.due = p.due;       // typing a new date, tag or repeat changes it;
+    if (p.project) t.project = p.project; // otherwise they stay as they were
+    if (p.repeat) t.repeat = p.repeat;
+  });
+  renderTodos();
+}
+
+let todoRender = 0; // several redraws can overlap; only the newest one is shown
+async function renderTodos() {
+  const mine = ++todoRender;
+  const [todos, view, wanted] = await Promise.all([get('todos'), get('todoView'), get('todoProject')]);
+  if (mine !== todoRender) return;
+  const projects = projectsOf(todos);
+  const project = projects.includes(wanted) ? wanted : null;
+
+  document.querySelectorAll('.todo-seg button').forEach((b) => {
+    b.setAttribute('aria-selected', String(b.dataset.view === view));
+    const n = b.querySelector('.n');
+    if (n) { const open = taskView(todos, b.dataset.view, project).filter((t) => !t.done).length; n.textContent = open ? ` ${open}` : ''; }
+  });
+
+  const chip = (label, value) => el('button', {
+    class: 'proj-filter', 'aria-pressed': String(project === value), onclick: () => setTodoFilter(undefined, value),
+  }, label);
+  $('#todo-projects').replaceChildren(...(projects.length ? [chip('All projects', null), ...projects.map((p) => chip(`#${p}`, p))] : []));
+
+  const list = taskView(todos, view, project);
+  const rows = [];
+  let lastDay = null;
+  for (const t of list) {
+    if (view === 'upcoming' && t.due !== lastDay) {
+      lastDay = t.due;
+      const { label } = fmtDue(t.due);
+      const relative = !/\d/.test(label); // "Tomorrow", "Wed": add the date beside it
+      rows.push(el('li', { class: 'day-head' }, label, relative && el('small', {}, new Date(t.due + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))));
+    }
+    rows.push(taskRow(t));
+  }
+  $('#todos').replaceChildren(...rows);
+  const editor = $('#todos .todo-edit');
+  if (editor) { editor.focus(); editor.setSelectionRange(editor.value.length, editor.value.length); }
+  if (flashTask) {
+    const row = $(`#todos [data-id="${flashTask}"]`);
+    if (row) { row.scrollIntoView({ block: 'nearest' }); const id = flashTask; setTimeout(() => { if (flashTask === id) flashTask = null; }, 1700); }
+  }
+
+  const open = list.filter((t) => !t.done).length;
+  $('#todo-count').textContent = list.length ? (open ? `${open} to go` : 'All done') : '';
   $('#todo-clear').hidden = !todos.some((t) => t.done);
-  if (!todos.length) $('#todos').append(empty('A clear list.', 'Add the few things that matter today.'));
+  if (!list.length) {
+    const tag = project ? ` in #${project}` : '';
+    $('#todos').append(
+      view === 'upcoming' ? empty(`Nothing scheduled${tag}.`, 'Give a task a date, like “Dentist fri” or “Report next week”.')
+        : view === 'all' ? empty(`No tasks${tag}.`, 'Add one above. Try “Pay rent every month”.')
+          : empty('A clear list.', 'Add the few things that matter today.'));
+  }
+}
+
+document.querySelectorAll('.todo-seg button').forEach((b) => b.addEventListener('click', () => setTodoFilter(b.dataset.view)));
+
+// Adds a task from what you typed (or from an already-parsed one, from a command).
+async function addTask(input) {
+  const p = typeof input === 'string' ? parseTask(input) : input;
+  if (!p.text) return null;
+  const [view, project] = await Promise.all([get('todoView'), get('todoProject')]);
+  const task = { id: uid(), text: p.text, done: false, created: Date.now() };
+  if (p.due) task.due = p.due;
+  if (p.repeat) task.repeat = p.repeat;
+  if (p.project || project) task.project = p.project || project; // added while viewing #work → #work
+  await update('todos', (ts) => [...ts, task]);
+  return { task, visible: taskView([task], view, project).length > 0 };
 }
 
 $('#todo-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const text = e.target.text.value.trim();
-  if (!text) return;
-  await update('todos', (ts) => [...ts, { id: uid(), text, done: false }]);
-  e.target.reset();
+  const value = e.target.text.value;
+  e.target.reset(); // clear it now, so a next task typed quickly isn't wiped later
+  todoHint.textContent = '';
+  todoHint.hidden = true;
+  const added = await addTask(value);
+  if (!added) return;
+  if (!added.visible) toast(`Added “${short(added.task.text)}” to ${added.task.due ? 'Upcoming' : 'Today'}`);
 });
 $('#todo-clear').addEventListener('click', () => withUndo('todos', (ts) => ts.filter((t) => !t.done), (n) => `Cleared ${plural(n, 'finished task')}`));
+todoHint.hidden = true;
 
 // ---------- Notes ----------
 
@@ -915,12 +1070,20 @@ async function runSearch() {
   const ql = q.toLowerCase();
   const hit = (...fields) => fields.some((f) => f?.toLowerCase().includes(ql));
 
-  const [tabs, saved, links, bookmarks, me] = await Promise.all([
+  const [tabs, saved, links, bookmarks, me, snoozed, todos, sessions, focus, zen] = await Promise.all([
     chrome.tabs.query({}), get('readLater'), get('quickLinks'), chrome.bookmarks.search(q), chrome.tabs.getCurrent(),
+    get('snoozed'), get('todos'), get('sessions'), get('focus'), get('zen'),
   ]);
-  const snoozed = await get('snoozed');
+  if (searchEl.value.trim() !== q) return; // you kept typing; a newer search is coming
+
+  const commands = matchCommands(q, { focusActive: focus.active, zen, sessions }).map((c) => ({
+    kind: c.id === 'help' ? 'Try' : 'Do', title: c.title, hint: c.hint, command: c, go: () => runCommand(c),
+  }));
 
   results = [
+    ...commands,
+    ...todos.filter((t) => hit(t.text, t.project)).slice(0, 4)
+      .map((t) => ({ kind: 'Task', title: t.text, hint: [t.due && fmtDue(t.due).label, t.project && `#${t.project}`].filter(Boolean).join(' · '), task: t, go: () => showTask(t) })),
     ...tabs.filter((t) => t.id !== me?.id && hit(t.title, t.url)).slice(0, 6)
       .map((t) => ({ kind: 'Tab', title: t.title, url: t.url, go: () => focusTab(t) })),
     ...links.filter((l) => hit(l.title, l.url)).slice(0, 3)
@@ -929,6 +1092,8 @@ async function runSearch() {
       .map((i) => ({ kind: 'Saved', title: i.title, url: i.url, go: () => openUrl(i.url) })),
     ...snoozed.filter((i) => hit(i.title, i.url)).slice(0, 3)
       .map((i) => ({ kind: 'Snoozed', title: i.title, url: i.url, go: () => { removeSnoozed(i.id); openUrl(i.url); } })),
+    ...sessions.filter((s) => hit(s.name)).slice(0, 3)
+      .map((s) => ({ kind: 'Window', title: s.name, hint: plural(s.tabs.length, 'tab'), go: () => restoreSession(s) })),
     ...bookmarks.filter((b) => b.url).slice(0, 6)
       .map((b) => ({ kind: 'Bookmark', title: b.title || b.url, url: b.url, go: () => openUrl(b.url) })),
     { kind: 'Web', title: `Search the web for “${q}”`, go: () => chrome.search.query({ text: q, disposition: 'CURRENT_TAB' }) },
@@ -942,11 +1107,15 @@ function drawResults() {
     el('li', {
       class: i === selected ? 'sel' : '',
       onmousedown: (e) => { e.preventDefault(); r.go(); },
-      onmouseenter: () => { selected = i; drawResults(); },
+      onmouseenter: (e) => { // just move the highlight: redrawing would replace the row under the mouse
+        selected = i;
+        resultsEl.querySelectorAll('li.sel').forEach((n) => n.classList.remove('sel'));
+        e.currentTarget.classList.add('sel');
+      },
     },
-      r.url ? siteIcon(r.url, 20) : el('span', { class: 'web-icon' }, icon('search', 18)),
+      r.url ? siteIcon(r.url, 20) : el('span', { class: 'web-icon' }, icon(r.command ? 'play' : r.task ? 'check' : r.kind === 'Window' ? 'layers' : 'search', 18)),
       el('span', { class: 't' }, r.title),
-      r.url && el('span', { class: 'u' }, hostOf(r.url)),
+      (r.url || r.hint) && el('span', { class: 'u' }, r.url ? hostOf(r.url) : r.hint),
       el('span', { class: 'kind' }, r.kind))));
   resultsEl.hidden = !results.length;
   resultsEl.children[selected]?.scrollIntoView({ block: 'nearest' });
@@ -970,6 +1139,73 @@ searchEl.addEventListener('keydown', (e) => {
 searchEl.addEventListener('blur', () => setTimeout(() => (resultsEl.hidden = true), 120));
 searchEl.addEventListener('focus', () => { if (results.length) resultsEl.hidden = false; });
 
+// ---------- Commands typed in the search box ----------
+
+function clearSearch() {
+  searchEl.value = '';
+  results = [];
+  resultsEl.hidden = true;
+  searchEl.blur();
+}
+
+async function runCommand(c) {
+  const a = c.args;
+  if (c.id === 'help') { // fill in the example so you can see and change it
+    searchEl.value = a.fill;
+    searchEl.focus();
+    return runSearch();
+  }
+  clearSearch();
+  switch (c.id) {
+    case 'add': {
+      await addTask(a);
+      return toast(`Added “${short(a.text)}”${a.due ? ` · due ${fmtDue(a.due).label.toLowerCase()}` : ''}`);
+    }
+    case 'focus': await startFocus(a.minutes); return toast(`Focus for ${a.minutes} minutes. Distracting sites are blocked.`);
+    case 'stopFocus': await stopFocus(); return toast('Focus session ended.');
+    case 'save': { const s = await saveWindowSession(a.name); return toast(s ? `Saved ${plural(s.tabs.length, 'tab')} as “${short(s.name)}”` : 'No web pages in this window to save.'); }
+    case 'dups': { const n = await closeDuplicates(); return toast(n ? `Closed ${plural(n, 'duplicate tab')}` : 'No duplicate tabs.'); }
+    case 'group': { const n = await groupBySite(); return toast(n ? `Made ${plural(n, 'tab group')}` : 'Nothing to group: no site has two tabs here.'); }
+    case 'zen': return toggleZen();
+    case 'scene': return set('sceneMode', a.mode);
+    case 'limit': {
+      await update('timeGoals', (goals) => {
+        const g = goals.find((x) => x.domain === a.domain);
+        if (g) Object.assign(g, { minutes: a.minutes, block: a.block || g.block });
+        else goals.push({ id: uid(), domain: a.domain, minutes: a.minutes, block: a.block });
+      });
+      chrome.runtime.sendMessage({ type: 'checkGoals' });
+      return toast(`Daily limit set for ${a.domain}.`);
+    }
+    case 'note': {
+      await withLock('notes', async () => { const cur = await get('notes'); await set('notes', cur.trim() ? `${cur.replace(/\s+$/, '')}\n${a.text}` : a.text); });
+      return toast('Added to your notes.');
+    }
+    case 'open': { const s = (await get('sessions')).find((x) => x.id === a.id); if (s) restoreSession(s); return; }
+    case 'backup': return downloadBackup();
+  }
+}
+
+// Show a task picked from search: switch to a list that has it, and highlight it.
+async function showTask(t) {
+  clearSearch();
+  flashTask = t.id;
+  const view = await get('todoView');
+  const fits = taskView([t], view).length > 0;
+  await setTodoFilter(fits ? undefined : 'all', null);
+  if (fits) renderTodos();
+  if (await get('zen')) toggleZen();
+}
+
+// Ctrl+K (⌘K on a Mac) jumps to the search box from anywhere on the page.
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    searchEl.focus();
+    searchEl.select();
+  }
+});
+
 // Keyboard: "/" to search, "Z" to hide/show panels (when not typing).
 document.addEventListener('keydown', (e) => {
   const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName);
@@ -991,6 +1227,8 @@ document.addEventListener('mousedown', (e) => {
 const renderers = {
   quickLinks: renderDock,
   todos: renderTodos,
+  todoView: renderTodos,
+  todoProject: renderTodos,
   notes: renderNotes,
   sessions: renderSessions,
   readLater: renderReadLater,

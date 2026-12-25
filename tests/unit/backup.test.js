@@ -6,7 +6,9 @@ import { mergeValue, summarize, parseBackup } from '../../lib/backup.js';
 test('migrations keep every field (version 1 → current)', () => {
   const v1 = { todos: [{ id: 'a', text: 'x', done: false }], notes: 'hi', quickLinks: [], timeStats: { '2026-12-01': { 'a.com': 5 } } };
   const out = migrateData(v1, 1);
-  assert.deepEqual(out.todos, v1.todos);
+  assert.deepEqual(out.todos.map(({ created, ...t }) => t), v1.todos);
+  assert.equal(typeof out.todos[0].created, 'number', 'version 3 adds a created time');
+  assert.equal(v1.todos[0].created, undefined, 'the original is untouched');
   assert.equal(out.notes, 'hi');
   assert.notEqual(out, v1, 'works on a copy');
 });

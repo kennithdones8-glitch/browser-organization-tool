@@ -13,6 +13,8 @@ More screenshots are in [`docs/screenshots`](docs/screenshots).
 | Area | Features |
 |---|---|
 | **Dashboard** (new tab) | Clock and greeting over a living scene that changes through the day (drifting clouds, fireflies at night, birds by day, mouse parallax); search across open tabs, bookmarks, saved pages and quick links (or the web); a dock of quick links; to-do list; notes |
+| **Tasks** | Type tasks in plain words: *Call mom tomorrow #home*, *Report fri #work*, *Pay rent every month*, *Dentist next tue*, *Taxes apr 15*. A line under the box shows what Homebase understood. **Today** shows undated, due and overdue tasks; **Upcoming** shows what's scheduled, by day; **All** shows everything. Click a #project to see only that project (new tasks then join it). Click a task to edit it, or the clock button to pick a date. Ticking off a repeating task brings back the next one. Dates are only read from the end, so *Watch Friday Night Lights* stays as it is. |
+| **Command bar** | Press **Ctrl+K** (⌘K on a Mac) or **/** and type a command into the search box: `add Buy milk tomorrow`, `focus 50`, `stop focus`, `limit reddit.com 15 block`, `note Buy stamps`, `save window Trip`, `open Trip`, `close duplicates`, `group tabs`, `sunset`, `zen`, `back up`. Type `help` to see them all. The search box also finds your tasks and saved windows. |
 | **Quick links** | Starts with YouTube, Gmail, Google, Maps, Drive and Calendar. Click **Add** for more; click **Edit** to remove links or drag them into a new order |
 | **Tabs** | Close duplicate tabs, group tabs by site, save a whole window as a named session and reopen it later |
 | **Read later** | Save pages with an optional note from the toolbar popup, the right-click menu, or **Alt+Shift+S** |
@@ -83,6 +85,8 @@ lib/store.js       Shared helpers: reading/saving data (with a lock, so changes 
 lib/migrate.js     Data versions: upgrades stored data when a release needs a new shape, and keeps snapshots
 lib/backup.js      Back up to a file and restore (merge or replace)
 lib/goals.js       Daily limits: progress, alerts, and blocking until midnight
+lib/tasks.js       Tasks in plain words: dates, #projects, repeats, and the Today/Upcoming/All views
+lib/commands.js    Commands typed in the search box ("focus 25", "add …", "help")
 lib/tabs.js        Duplicates, grouping, saved sessions
 lib/snooze.js      Tab snoozing: the preset times, saving a snoozed tab, reopening it when it's due
 lib/focus.js       Starting/stopping focus mode and the site-blocking rules

@@ -33,7 +33,7 @@
     <div class="search-wrap">
       <div class="search glass">
         <svg data-icon="search" data-size="20"></svg>
-        <input id="search" type="search" placeholder="Search your tabs, bookmarks and saved pages, or the web" autocomplete="off" spellcheck="false" aria-label="Search">
+        <input id="search" type="search" placeholder="Search tabs, bookmarks, saved pages and tasks, or type a command (try “help”)" autocomplete="off" spellcheck="false" aria-label="Search">
         <kbd>/</kbd>
       </div>
       <ul id="results" class="results glass" hidden></ul>
@@ -55,12 +55,21 @@
   <main class="panels" id="panels">
     <div class="col">
       <section class="panel glass">
-        <header><h2><svg data-icon="list"></svg>To-do</h2><span class="meta" id="todo-count"></span></header>
+        <header>
+          <h2><svg data-icon="list"></svg>To-do</h2>
+          <div class="seg time-seg todo-seg" role="tablist" aria-label="Which tasks">
+            <button type="button" role="tab" data-view="today">Today<span class="n"></span></button>
+            <button type="button" role="tab" data-view="upcoming">Upcoming<span class="n"></span></button>
+            <button type="button" role="tab" data-view="all">All</button>
+          </div>
+        </header>
         <form id="todo-form" class="add-row">
-          <input name="text" placeholder="Add a task and press Enter" required aria-label="New task">
+          <input name="text" placeholder="Add a task, e.g. “Call mom tomorrow #home”" required aria-label="New task" autocomplete="off">
         </form>
+        <div id="todo-hint" class="todo-hint" aria-live="polite"></div>
+        <div id="todo-projects" class="todo-projects"></div>
         <ul id="todos" class="list"></ul>
-        <button class="quiet small" id="todo-clear" hidden>Clear completed</button>
+        <div class="todo-foot"><span class="meta" id="todo-count"></span><button class="quiet small" id="todo-clear" hidden>Clear completed</button></div>
       </section>
 
       <section class="panel glass">
